@@ -2011,8 +2011,8 @@ export default function Home() {
                 <h2 className="mb-3 font-semibold">前半基準 / Reference Section</h2>
                 <div className="text-sm text-muted">自動選定: {analysis ? `${formatTime(analysis.referenceProfile.startSec)} - ${formatTime(analysis.referenceProfile.endSec)}` : "-"}</div>
                 <div className="mt-3 grid grid-cols-2 gap-3 text-sm">
-                  <label className="grid gap-1">開始秒<input className="rounded border border-line bg-panel2 px-2 py-2" type="number" value={params.referenceStartSec ?? analysis?.referenceProfile.startSec ?? 20} onChange={(e) => updateParams({ ...params, referenceStartSec: Number(e.currentTarget.value) })} /></label>
-                  <label className="grid gap-1">終了秒<input className="rounded border border-line bg-panel2 px-2 py-2" type="number" value={params.referenceEndSec ?? analysis?.referenceProfile.endSec ?? 60} onChange={(e) => updateParams({ ...params, referenceEndSec: Number(e.currentTarget.value) })} /></label>
+                  <label className="grid gap-1">開始秒<input className="min-w-0 w-full rounded border border-line bg-panel2 px-2 py-2" type="number" value={params.referenceStartSec ?? analysis?.referenceProfile.startSec ?? 20} onChange={(e) => updateParams({ ...params, referenceStartSec: Number(e.currentTarget.value) })} /></label>
+                  <label className="grid gap-1">終了秒<input className="min-w-0 w-full rounded border border-line bg-panel2 px-2 py-2" type="number" value={params.referenceEndSec ?? analysis?.referenceProfile.endSec ?? 60} onChange={(e) => updateParams({ ...params, referenceEndSec: Number(e.currentTarget.value) })} /></label>
                 </div>
                 <button disabled={!audio || busy} onClick={recalcReference} className="mt-3 rounded bg-sky-300 px-3 py-2 text-sm font-semibold text-slate-950 disabled:opacity-40">
                   基準区間で再解析

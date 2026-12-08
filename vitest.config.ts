@@ -1,7 +1,7 @@
-import { defineConfig } from "vitest/config";
+import type { ViteUserConfigExport } from "vitest/config";
 import { fileURLToPath } from "node:url";
 
-export default defineConfig({
+export default {
   test: {
     environment: "node",
     include: ["src/tests/**/*.test.ts"]
@@ -11,4 +11,4 @@ export default defineConfig({
       "@": fileURLToPath(new URL("./src", import.meta.url))
     }
   }
-});
+} satisfies ViteUserConfigExport;

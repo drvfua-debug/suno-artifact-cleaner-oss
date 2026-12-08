@@ -72,6 +72,81 @@ test("repairs, compares and checks an exported WAV", () => {
   assert.equal(auto.bitDepth, 16);
 });
 
+test("Iris Fold Safe changes the WAV through its spectral controls", async () => {
+  const { readAudio } = require("./dist/cli/readAudio.js");
+  const { processAudio } = require("./dist/src/lib/audio/dsp.js");
+  const { encodeWav } = require("./dist/src/lib/audio/encodeWav.js");
+  const source = join(folder, "high-frequency input.wav");
+  const output = join(folder, "iris-safe.wav");
+  execFileSync("ffmpeg", [
+    "-v", "error", "-f", "lavfi", "-i", "sine=frequency=12000:sample_rate=48000:duration=0.2",
+    "-c:a", "pcm_s24le", source
+  ]);
+
+  const repaired = report("repair", source, "--preset", "iris-fold-safe", "-o", output, "--bit-depth", "24");
+  const { audio } = await readAudio(source);
+  const disabled = { ...repaired.params, stftGateAmount: 0, dynamicBandTame: 0, highBandRebuild: 0 };
+  const baseline = processAudio(audio, disabled, repaired.before);
+  const baselineWav = Buffer.from(await encodeWav(baseline.audio, 24).arrayBuffer());
+  assert.notDeepEqual(readFileSync(output), baselineWav);
+});
+
+test("24-bit stem repair bypasses the limiter and tail fade while keeping the comparison schema", () => {
+  const source = join(folder, "loud input.wav");
+  const output = join(folder, "repaired stem.wav");
+  execFileSync("ffmpeg", [
+    "-v", "error", "-f", "lavfi", "-i", "aevalsrc=0.995*sin(2*PI*440*t):s=48000:d=0.2",
+    "-c:a", "pcm_s24le", source
+  ]);
+
+  const repaired = report("repair", source, "--preset", "decay-strong", "-o", output, "--stem-mode", "--bit-depth", "24");
+  assert.equal(repaired.bitDepth, 24);
+  assert.equal(repaired.params.bypassLimiter, true);
+  assert.equal(repaired.params.vocalForward, 0);
+  assert.equal(repaired.params.toneLeveling, 0);
+  assert.equal(repaired.params.masteringEnabled, false);
+  assert.equal(repaired.params.autoLoudness, false);
+  assert.ok(repaired.processingChain.includes("Limiter: bypassed (stem mode)"));
+  assert.ok(repaired.after.peakDb > repaired.params.truePeakCeilingDb);
+  const bytes = readFileSync(output);
+  assert.equal(bytes.readUInt16LE(34), 24);
+  assert.ok(Math.abs(bytes.readIntLE(44 + bytes.readUInt32LE(40) - 3, 3)) > 1000);
+
+  const compared = report("compare", source, output);
+  assert.deepEqual(Object.keys(repaired.comparison).sort(), Object.keys(compared.comparison).sort());
+  assert.equal(typeof repaired.comparison.deltas.truePeakDeltaDb, "number");
+  assert.equal(compared.after.duration, repaired.before.duration);
+
+  const regularOutput = join(folder, "repaired loud input.wav");
+  const regular = report("repair", source, "--preset", "decay-strong", "-o", regularOutput, "--bit-depth", "24");
+  assert.ok(regular.after.peakDb <= regular.params.truePeakCeilingDb);
+  const regularBytes = readFileSync(regularOutput);
+  assert.equal(regularBytes.readIntLE(44 + regularBytes.readUInt32LE(40) - 3, 3), 0);
+});
+
+test("falls back to exclusive copying when hard links are unsupported", () => {
+  const output = join(folder, "fallback.wav");
+  const forceUnsupportedLink = `
+    require("node:fs/promises").link = async () => {
+      throw Object.assign(new Error("Hard links unavailable"), { code: "ENOTSUP" });
+    };
+    require(process.argv[1]);
+  `;
+  const args = ["-e", forceUnsupportedLink, cli, "repair", wav, "-o", output];
+  const first = spawnSync(process.execPath, args, { encoding: "utf8" });
+  assert.ifError(first.error);
+  assert.equal(first.status, 0, first.stderr);
+  const saved = readFileSync(output);
+  assert.equal(saved.toString("ascii", 0, 4), "RIFF");
+
+  const second = spawnSync(process.execPath, args, { encoding: "utf8" });
+  assert.ifError(second.error);
+  assert.equal(second.status, 1);
+  assert.match(second.stderr, /already exists/);
+  assert.deepEqual(readFileSync(output), saved);
+  assert.ok(readdirSync(folder).every((name) => !name.startsWith(".suno-artifact-cleaner-")));
+});
+
 test("renders a waveform and spectrogram PNG for WAV and MP3", () => {
   for (const [input, channels] of [[wav, 2], [mp3, 1]]) {
     const output = join(folder, `visuals-${channels}.png`);

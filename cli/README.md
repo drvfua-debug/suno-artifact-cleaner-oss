@@ -51,7 +51,13 @@ Inputs are local mono or stereo WAV and MP3 files at 8–192 kHz. Conversion to 
 
 On failure, stdout is empty, stderr contains a diagnostic, and the exit code is `2` for invalid arguments or `1` for file and processing errors. An audio quality warning in a completed check is reported in JSON with exit code `0`.
 
-`repair` defaults to a balanced automatic recommendation and 16-bit PCM WAV. Select `--strategy conservative`, `--strategy balanced`, or `--strategy more_repair` to change automatic repair strength. Use `--preset <id>` to apply a named preset instead. Use `--bit-depth 24` for 24-bit output. The output path must end in `.wav` and point to a new file in an existing directory on a filesystem that supports hard links. The `after` metrics describe repaired audio before WAV quantization and the export tail fade. Run `compare` against the saved WAV to measure the actual export.
+`repair` defaults to a balanced automatic recommendation and 16-bit PCM WAV. Select `--strategy conservative`, `--strategy balanced`, or `--strategy more_repair` to change automatic repair strength. Use `--preset <id>` to apply a named preset instead. Use `--bit-depth 24` for 24-bit output. The output path must end in `.wav` and point to a new file in an existing directory. The `after` metrics describe repaired audio before WAV quantization and any export tail fade. Run `compare` against the saved WAV to measure the actual export.
+
+To prepare a stem for Sweet DAW, use `--stem-mode` with your preset or strategy. It keeps the selected artifact repair and disables tone enhancement, mastering, loudness normalization, mobile EQ, limiting, and the 12 ms export tail fade.
+
+```bash
+suno-artifact-cleaner repair "./vocals.wav" -o "./vocals-repaired.wav" --stem-mode --bit-depth 24
+```
 
 `visualize` writes a 1200-pixel-wide PNG. The upper panel shows the peak waveform over the duration of the file, with stereo channels stacked. The lower panel shows the spectrogram with time, logarithmic frequency in Hz, and a color scale in dBFS. The JSON `output` field gives the absolute image path an agent can open with its image viewer. Choose a new `.png` file in an existing directory.
 

@@ -55,14 +55,24 @@ export function clippingCount(samples: Float32Array, threshold = 0.999): number 
 }
 
 export function estimateTruePeak(samples: Float32Array): number {
-  // approximation: linear 4x oversampling peak, replaceable with a real true-peak meter later.
+  // Approximate intersample peaks with 4x Catmull-Rom interpolation.
   let p = peak(samples);
-  for (let i = 1; i < samples.length; i++) {
-    const a = samples[i - 1];
-    const b = samples[i];
+  for (let i = 0; i < samples.length - 1; i++) {
+    const p1 = samples[i];
+    const p0 = samples[i - 1] ?? p1;
+    const p2 = samples[i + 1];
+    const p3 = samples[i + 2] ?? p2;
     for (let k = 1; k < 4; k++) {
       const t = k / 4;
-      p = Math.max(p, Math.abs(a + (b - a) * t));
+      const t2 = t * t;
+      const t3 = t2 * t;
+      const interpolated = 0.5 * (
+        2 * p1 +
+        (-p0 + p2) * t +
+        (2 * p0 - 5 * p1 + 4 * p2 - p3) * t2 +
+        (-p0 + 3 * p1 - 3 * p2 + p3) * t3
+      );
+      p = Math.max(p, Math.abs(interpolated));
     }
   }
   return p;

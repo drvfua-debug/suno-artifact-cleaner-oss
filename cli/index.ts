@@ -1,6 +1,6 @@
 #!/usr/bin/env node
-import { readFileSync } from "node:fs";
-import { link, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { constants as fsConstants, readFileSync } from "node:fs";
+import { copyFile, link, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { dirname, extname, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { analyzeAudio } from "../src/lib/audio/analysis";
@@ -14,7 +14,7 @@ import { readAudio, visualizeAudio } from "./readAudio";
 const help = `Usage:
   suno-artifact-cleaner analyze <input>
   suno-artifact-cleaner repair <input> --output <output.wav> [--bit-depth 16|24]
-                              [--preset <id> | --strategy conservative|balanced|more_repair]
+                              [--preset <id> | --strategy conservative|balanced|more_repair] [--stem-mode]
   suno-artifact-cleaner compare <before> <after>
   suno-artifact-cleaner check <input>
   suno-artifact-cleaner visualize <input> --output <output.png>
@@ -23,6 +23,7 @@ const help = `Usage:
 
 Input: local mono/stereo WAV or MP3 (FFmpeg and ffprobe required).
 Repair defaults: automatic preset, balanced strategy, 16-bit WAV.
+--stem-mode: repair stems without tone enhancement, mastering, limiting or export tail fade.
 Output files must be new. Commands write one JSON object to stdout.
 `;
 
@@ -30,7 +31,8 @@ const repairOptions = {
   output: { type: "string", short: "o" },
   "bit-depth": { type: "string" },
   preset: { type: "string" },
-  strategy: { type: "string" }
+  strategy: { type: "string" },
+  "stem-mode": { type: "boolean" }
 } as const;
 
 class UsageError extends Error {}
@@ -48,7 +50,15 @@ async function saveNewFile(filename: string, contents: Uint8Array) {
   try {
     await writeFile(tempPath, contents);
     // Publish a complete file without replacing an existing one, even across concurrent runs.
-    await link(tempPath, filename);
+    try {
+      await link(tempPath, filename);
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code !== "EXDEV" && code !== "EPERM" && code !== "ENOTSUP" && code !== "EOPNOTSUPP") {
+        throw error;
+      }
+      await copyFile(tempPath, filename, fsConstants.COPYFILE_EXCL);
+    }
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "EEXIST") {
       throw new Error(`Output already exists: ${filename}`);
@@ -133,10 +143,26 @@ async function run(args: string[]) {
     const before = analyzeAudio(audio);
     const mode: RepairStrategy = strategy ?? "balanced";
     const recommended = preset === undefined ? buildRecommendedParams(before, format, defaultParams, mode) : undefined;
-    const params = recommended?.params ?? applyPreset(defaultParams, preset ?? "");
+    const stemMode = Boolean(values["stem-mode"]);
+    const baseParams = recommended?.params ?? applyPreset(defaultParams, preset ?? "");
+    const params = stemMode
+      ? {
+          ...baseParams,
+          vocalForward: 0,
+          bassEnhance: 0,
+          vocalBody: 0,
+          mixWarmth: 0,
+          toneLeveling: 0,
+          masteringEnabled: false,
+          autoLoudness: false,
+          mobileEqEnabled: false,
+          mobileEqDeharshEnabled: false,
+          bypassLimiter: true
+        }
+      : baseParams;
     const result = processAudio(audio, params, before);
     const after = analyzeAudio(result.audio);
-    const wav = await encodeWav(result.audio, bitDepth).arrayBuffer();
+    const wav = await encodeWav(result.audio, bitDepth, { fadeTail: !stemMode }).arrayBuffer();
     await saveNewFile(outputPath, new Uint8Array(wav));
     writeReport({
       input, format, output: outputPath, bitDepth,

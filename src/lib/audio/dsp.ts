@@ -1,14 +1,17 @@
 import { ampToDb, clamp, dbToAmp, estimateLufs, mean, peak } from "./metrics";
 import { makeTemporalCurve } from "./analysis";
-import { processIrisFoldOpen } from "./irisFold";
+import { applyIrisFoldSafePass, processIrisFoldOpen } from "./irisFold";
+import { lookaheadSoftLimiterStereo, simpleLimiterStereo } from "./limiter";
 import { getMobileEqPreset, MOBILE_DEHARSH_FILTERS, MOBILE_DEHARSH_LEVELS, MOBILE_EQ_BANDS } from "./mobileEq";
 import type { AudioAnalysis, AudioBufferData, ProcessingParams, ProcessingResult, TemporalCurvePoint } from "./types";
+
+export { lookaheadSoftLimiter, lookaheadSoftLimiterStereo, simpleLimiter, simpleLimiterStereo } from "./limiter";
 
 type Biquad = { b0: number; b1: number; b2: number; a1: number; a2: number };
 
 function peaking(sampleRate: number, freq: number, q: number, gainDb: number): Biquad {
   const a = Math.pow(10, gainDb / 40);
-  const w0 = (2 * Math.PI * freq) / sampleRate;
+  const w0 = (2 * Math.PI * safeFilterFrequency(sampleRate, freq)) / sampleRate;
   const alpha = Math.sin(w0) / (2 * q);
   const cos = Math.cos(w0);
   const b0 = 1 + alpha * a;
@@ -53,14 +56,27 @@ function safeFilterFrequency(sampleRate: number, freq: number): number {
   return clamp(freq, 10, Math.max(10, sampleRate * 0.48));
 }
 
+function createStatefulBiquad() {
+  let x1 = 0;
+  let x2 = 0;
+  let y1 = 0;
+  let y2 = 0;
+  return (sample: number, coeff: Biquad): number => {
+    const x = Number.isFinite(sample) ? sample : 0;
+    const y = coeff.b0 * x + coeff.b1 * x1 + coeff.b2 * x2 - coeff.a1 * y1 - coeff.a2 * y2;
+    x2 = x1;
+    x1 = x;
+    y2 = y1;
+    y1 = Number.isFinite(y) ? y : 0;
+    return y1;
+  };
+}
+
 function runBiquad(input: Float32Array, coeff: Biquad): Float32Array {
   const out = new Float32Array(input.length);
-  let x1 = 0, x2 = 0, y1 = 0, y2 = 0;
+  const filter = createStatefulBiquad();
   for (let i = 0; i < input.length; i++) {
-    const x = input[i];
-    const y = coeff.b0 * x + coeff.b1 * x1 + coeff.b2 * x2 - coeff.a1 * y1 - coeff.a2 * y2;
-    out[i] = y;
-    x2 = x1; x1 = x; y2 = y1; y1 = y;
+    out[i] = filter(input[i], coeff);
   }
   return out;
 }
@@ -145,14 +161,18 @@ function applyStaticEq(samples: Float32Array, sampleRate: number, params: Proces
 
 function applyTemporalRepair(samples: Float32Array, sampleRate: number, curve: TemporalCurvePoint[], params: ProcessingParams): Float32Array {
   if (!params.longSongDecayFix || !curve.length) return samples;
-  const out = new Float32Array(samples);
-  const frame = Math.floor(sampleRate * 0.25);
+  const out = new Float32Array(samples.length);
+  const frame = Math.max(1, Math.floor(sampleRate * 0.25));
+  const cap = maxCut(params);
+  const filterHarsh = createStatefulBiquad();
+  const filterSib = createStatefulBiquad();
+  const filterMetal = createStatefulBiquad();
+  const filterHiss = createStatefulBiquad();
   let currentHarsh = 0, currentSib = 0, currentMetal = 0, currentHiss = 0;
   for (let start = 0; start < out.length; start += frame) {
     const end = Math.min(out.length, start + frame);
     const sec = start / sampleRate;
     const point = curveAt(curve, sec);
-    const cap = maxCut(params);
     const targetHarsh = gainFor(point?.harshnessReduction ?? 0, params.harshnessReduction, cap) * 0.45;
     const targetSib = gainFor(point?.sibilanceReduction ?? 0, params.sibilanceReduction, cap) * 0.5;
     const targetMetal = gainFor(point?.metallicReduction ?? 0, params.metallicReduction, cap) * 0.55;
@@ -161,14 +181,15 @@ function applyTemporalRepair(samples: Float32Array, sampleRate: number, curve: T
     currentSib = currentSib * 0.82 + targetSib * 0.18;
     currentMetal = currentMetal * 0.82 + targetMetal * 0.18;
     currentHiss = currentHiss * 0.82 + targetHiss * 0.18;
-    const slice = out.subarray(start, end);
-    let processed = runBiquad(slice, peaking(sampleRate, 3700, 1.1, currentHarsh));
-    processed = runBiquad(processed, peaking(sampleRate, 7000, 1.4, currentSib));
-    processed = runBiquad(processed, peaking(sampleRate, 10800, 1.0, currentMetal));
-    processed = runBiquad(processed, peaking(sampleRate, 15500, 0.8, currentHiss));
-    for (let i = 0; i < processed.length; i++) {
-      const fade = i < 128 ? i / 128 : i > processed.length - 128 ? (processed.length - i) / 128 : 1;
-      slice[i] = slice[i] * (1 - fade) + processed[i] * fade;
+    const harsh = peaking(sampleRate, 3700, 1.1, currentHarsh);
+    const sib = peaking(sampleRate, 7000, 1.4, currentSib);
+    const metal = peaking(sampleRate, 10800, 1.0, currentMetal);
+    const hiss = peaking(sampleRate, 15500, 0.8, currentHiss);
+    for (let i = start; i < end; i++) {
+      let sample = filterHarsh(samples[i], harsh);
+      sample = filterSib(sample, sib);
+      sample = filterMetal(sample, metal);
+      out[i] = filterHiss(sample, hiss);
     }
   }
   return out;
@@ -231,8 +252,12 @@ function applyTemporalStereoWidthRepair(channels: Float32Array[], sampleRate: nu
   const length = Math.min(channels[0].length, channels[1].length);
   const left = new Float32Array(channels[0]);
   const right = new Float32Array(channels[1]);
-  const frame = Math.floor(sampleRate * 0.25);
+  const frame = Math.max(1, Math.floor(sampleRate * 0.25));
+  const filterLower = createStatefulBiquad();
+  const filterMiddle = createStatefulBiquad();
+  const filterUpper = createStatefulBiquad();
   let currentTrim = 0;
+  let smoothSideGain = 1;
 
   for (let start = 0; start < length; start += frame) {
     const end = Math.min(length, start + frame);
@@ -242,24 +267,21 @@ function applyTemporalStereoWidthRepair(channels: Float32Array[], sampleRate: nu
     const targetTrim = repair * amount * (params.safeMode ? 0.28 : 0.42);
     currentTrim = currentTrim * 0.88 + targetTrim * 0.12;
 
-    const side = new Float32Array(end - start);
-    const mid = new Float32Array(end - start);
-    for (let i = start, j = 0; i < end; i++, j++) {
-      mid[j] = (left[i] + right[i]) * 0.5;
-      side[j] = (left[i] - right[i]) * 0.5;
-    }
+    const lower = peaking(sampleRate, 6500, 0.9, -currentTrim * 3.0);
+    const middle = peaking(sampleRate, 11500, 0.8, -currentTrim * 4.5);
+    const upper = peaking(sampleRate, 15500, 0.7, -currentTrim * 3.5);
+    const targetSideGain = 1 - currentTrim;
 
-    let cleanedSide = runBiquad(side, peaking(sampleRate, 6500, 0.9, -currentTrim * 3.0));
-    cleanedSide = runBiquad(cleanedSide, peaking(sampleRate, 11500, 0.8, -currentTrim * 4.5));
-    cleanedSide = runBiquad(cleanedSide, peaking(sampleRate, 15500, 0.7, -currentTrim * 3.5));
-    const sideGain = 1 - currentTrim;
-
-    for (let i = start, j = 0; i < end; i++, j++) {
-      const edgeFade = Math.min(1, j / 128, (end - start - j) / 128);
-      const repairedSide = cleanedSide[j] * sideGain;
-      const s = side[j] * (1 - edgeFade) + repairedSide * edgeFade;
-      left[i] = mid[j] + s;
-      right[i] = mid[j] - s;
+    for (let i = start; i < end; i++) {
+      const mid = (left[i] + right[i]) * 0.5;
+      let side = (left[i] - right[i]) * 0.5;
+      side = filterLower(side, lower);
+      side = filterMiddle(side, middle);
+      side = filterUpper(side, upper);
+      smoothSideGain += (targetSideGain - smoothSideGain) * 0.005;
+      const repairedSide = side * smoothSideGain;
+      left[i] = mid + repairedSide;
+      right[i] = mid - repairedSide;
     }
   }
 
@@ -671,36 +693,6 @@ function applyAutoLoudness(channels: Float32Array[], params: ProcessingParams): 
   });
 }
 
-export function simpleLimiter(samples: Float32Array, ceilingDb = -1): Float32Array {
-  const ceiling = dbToAmp(Math.min(ceilingDb, -0.01));
-  const out = new Float32Array(samples.length);
-  let gain = 1;
-  for (let i = 0; i < samples.length; i++) {
-    const x = samples[i];
-    const over = Math.abs(x * gain) / ceiling;
-    const target = over > 1 ? 1 / over : 1;
-    gain = target < gain ? gain * 0.6 + target * 0.4 : Math.min(1, gain * 0.9995 + target * 0.0005);
-    out[i] = clamp(x * gain, -ceiling, ceiling);
-  }
-  return out;
-}
-
-export function lookaheadSoftLimiter(samples: Float32Array, ceilingDb = -1, lookaheadSamples = 256): Float32Array {
-  const ceiling = dbToAmp(Math.min(ceilingDb, -0.01));
-  const out = new Float32Array(samples.length);
-  let gain = 1;
-  for (let i = 0; i < samples.length; i++) {
-    let futurePeak = 0;
-    const end = Math.min(samples.length, i + lookaheadSamples);
-    for (let j = i; j < end; j++) futurePeak = Math.max(futurePeak, Math.abs(samples[j]));
-    const target = futurePeak > ceiling ? ceiling / Math.max(1e-9, futurePeak) : 1;
-    gain = target < gain ? target : Math.min(1, gain * 0.9992 + target * 0.0008);
-    const shaped = Math.tanh((samples[i] * gain) / ceiling) * ceiling;
-    out[i] = clamp(shaped, -ceiling, ceiling);
-  }
-  return out;
-}
-
 export function processAudio(data: AudioBufferData, params: ProcessingParams, analysis?: AudioAnalysis): ProcessingResult {
   if (params.irisFoldMode === "open") {
     return processIrisFoldOpen(data, params, analysis);
@@ -723,14 +715,21 @@ export function processAudio(data: AudioBufferData, params: ProcessingParams, an
   channels = applyTemporalStereoWidthRepair(channels, data.sampleRate, temporalProcessingCurve, params);
   channels = applyLayeredSpectralRepair(channels, data.sampleRate, temporalProcessingCurve, params);
   channels = applyHighTextureRepair(channels, data.sampleRate, params, analysis);
+  if (params.irisFoldMode === "safe") {
+    channels = applyIrisFoldSafePass(channels, data.sampleRate, params, analysis);
+  }
   channels = applyBodyAndWarmth(channels, data.sampleRate, params);
   channels = applyMasterEq(channels, data.sampleRate, params);
   channels = applyBassMono(channels, data.sampleRate, params);
   channels = applyMasterStereoWidth(channels, params);
   channels = applyMobilePlayerEq(channels, data.sampleRate, params);
   channels = applyAutoLoudness(channels, params);
-  channels = channels.map((channel) => params.lookaheadLimiter ? lookaheadSoftLimiter(channel, params.truePeakCeilingDb, Math.floor(data.sampleRate * 0.006)) : simpleLimiter(channel, params.truePeakCeilingDb));
-  const maxPeak = Math.max(...channels.map((channel) => peak(channel)));
+  if (!params.bypassLimiter) {
+    channels = params.lookaheadLimiter
+      ? lookaheadSoftLimiterStereo(channels, params.truePeakCeilingDb, Math.floor(data.sampleRate * 0.006))
+      : simpleLimiterStereo(channels, params.truePeakCeilingDb);
+  }
+  const maxPeak = Math.max(0, ...channels.map((channel) => peak(channel)));
   const isIrisFoldSafe = params.irisFoldMode === "safe";
   return {
     audio: { sampleRate: data.sampleRate, channels },
@@ -756,7 +755,9 @@ export function processAudio(data: AudioBufferData, params: ProcessingParams, an
       params.autoLoudness ? `Approx loudness target ${params.targetLufs.toFixed(1)} LUFS` : "Approx loudness target: off",
       params.longSongDecayFix ? "長尺劣化補正: temporal artifact repair" : "長尺劣化補正: off",
       "Simple de-esser style high-band suppression",
-      params.lookaheadLimiter ? "Lookahead soft true peak ceiling limiter" : "Approximate true peak ceiling limiter",
+      params.bypassLimiter
+        ? "Limiter: bypassed (stem mode)"
+        : params.lookaheadLimiter ? "Lookahead soft true peak ceiling limiter" : "Approximate true peak ceiling limiter",
       `Output gain ${params.outputGainDb.toFixed(1)}dB`
     ],
     peakDb: ampToDb(maxPeak),

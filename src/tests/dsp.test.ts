@@ -1,8 +1,10 @@
 import { describe, expect, it } from "vitest";
 import { analyzeAudio } from "@/lib/audio/analysis";
-import { applyHighPass, makeDifference, processAudio, removeDcOffset, simpleLimiter } from "@/lib/audio/dsp";
-import { defaultParams } from "@/lib/audio/presets";
-import { mean, peak, rms } from "@/lib/audio/metrics";
+import {
+  applyHighPass, lookaheadSoftLimiterStereo, makeDifference, processAudio, removeDcOffset, simpleLimiter, simpleLimiterStereo
+} from "@/lib/audio/dsp";
+import { applyPreset, defaultParams } from "@/lib/audio/presets";
+import { dbToAmp, mean, peak, rms } from "@/lib/audio/metrics";
 import type { AudioBufferData } from "@/lib/audio/types";
 
 function tone(freq: number, duration = 1, sampleRate = 44100, gain = 0.5): Float32Array {
@@ -40,6 +42,62 @@ describe("dsp", () => {
     const input = new Float32Array([0, 1.4, -1.3, 0.8]);
     const out = simpleLimiter(input, -0.5);
     expect(peak(out)).toBeLessThanOrEqual(1);
+  });
+
+  it("passes a -12 dBFS stereo tone through the lookahead limiter bit for bit", () => {
+    const input = [tone(440, 0.1, 48000, dbToAmp(-12)), tone(900, 0.1, 48000, dbToAmp(-12))];
+    expect(lookaheadSoftLimiterStereo(input)).toEqual(input);
+  });
+
+  it.each([simpleLimiterStereo, lookaheadSoftLimiterStereo])("preserves stereo balance with %s", (limit) => {
+    const left = Float32Array.of(0.4, 0.82, 1.4, 0.4);
+    const right = Float32Array.of(0.2, -0.2, 0.2, 0.2);
+    const [outLeft, outRight] = limit([left, right], -1);
+    expect(outRight[2]).toBeLessThan(right[2]);
+    expect(peak(outLeft)).toBeLessThanOrEqual(dbToAmp(-1) + 1e-7);
+    for (let i = 0; i < left.length; i++) {
+      expect(outLeft[i] / left[i]).toBeCloseTo(outRight[i] / right[i], 6);
+    }
+  });
+
+  it("applies the lookahead gain before a peak and uses a linked soft knee", () => {
+    const [left, right] = lookaheadSoftLimiterStereo(
+      [Float32Array.of(0.83, 0.4, 1.4), Float32Array.of(0.2, 0.2, 0.2)],
+      -1,
+      1
+    );
+    expect(left[0]).toBeLessThan(0.83);
+    expect(left[0] / Math.fround(0.83)).toBeCloseTo(right[0] / Math.fround(0.2), 6);
+    expect(left[1]).toBeCloseTo(0.4 * dbToAmp(-1) / 1.4, 6);
+  });
+
+  it.each(["mono EQ", "stereo width"])("keeps temporal %s active across 0.25 s boundaries", (mode) => {
+    const sampleRate = 48000;
+    const frequency = mode === "mono EQ" ? 3700 : 6500;
+    const signal = Float32Array.from({ length: sampleRate * 2 }, (_, i) => 0.4 * Math.cos(2 * Math.PI * frequency * i / sampleRate));
+    const audio = { sampleRate, channels: mode === "mono EQ" ? [signal] : [signal, signal.map((value) => -value)] };
+    const analysis = {
+      ...analyzeAudio(audio),
+      temporalProcessingCurve: [{
+        startSec: 0, endSec: 2, harshnessReduction: 100, sibilanceReduction: 0, metallicReduction: 0,
+        hissReduction: 0, mudReduction: 0, stereoWidthReduction: 100, outputGain: 0, limiterAmount: 0
+      }]
+    };
+    const params = {
+      ...defaultParams,
+      repairAmount: 100,
+      harshnessReduction: mode === "mono EQ" ? 100 : 0,
+      stereoWidthReduction: mode === "stereo width" ? 100 : 0,
+      toneLeveling: 0, bassEnhance: 0, vocalForward: 0, layeredSpectralRepair: 0, highTextureRepair: 0,
+      highAirRecover: 0, vocalBody: 0, mixWarmth: 0, bypassLimiter: true
+    };
+    const staticOnly = processAudio(audio, { ...params, longSongDecayFix: false }, analysis).audio.channels[0];
+    const temporal = processAudio(audio, { ...params, longSongDecayFix: true }, analysis).audio.channels[0];
+    for (let boundary = sampleRate / 2; boundary < signal.length; boundary += sampleRate / 4) {
+      expect(temporal[boundary] / staticOnly[boundary]).toBeLessThan(0.95);
+      const derivative = (i: number) => temporal[i] - temporal[i - 1];
+      expect(Math.abs(derivative(boundary))).toBeLessThan(0.15);
+    }
   });
 
   it("applies artifact headroom before repair processing", () => {
@@ -296,15 +354,22 @@ describe("dsp", () => {
     expect(result.peakDb).toBeLessThanOrEqual(0);
   });
 
-  it("Iris Fold Safe uses the normal safe chain without crashing", () => {
+  it("Iris Fold Safe applies each repair control to the waveform", () => {
     const sampleRate = 44100;
     const source = tone(12000, 1, sampleRate, 0.08);
     const audio: AudioBufferData = { sampleRate, channels: [source] };
     const analysis = analyzeAudio(audio, 10);
-    const result = processAudio(audio, { ...defaultParams, irisFoldMode: "safe", stftGateAmount: 45, highBandRebuild: 8, dynamicBandTame: 50 }, analysis);
+    const preset = applyPreset(defaultParams, "iris-fold-safe");
+    const result = processAudio(audio, preset, analysis);
     expect(result.irisFold?.mode).toBe("safe");
     expect(result.chain.some((item) => item.includes("Iris Fold Safe"))).toBe(true);
     expect(result.peakDb).toBeLessThanOrEqual(0);
+    const flat = { ...preset, stftGateAmount: 0, highBandRebuild: 0, dynamicBandTame: 0 };
+    const baseline = processAudio(audio, flat, analysis).audio.channels[0];
+    for (const control of ["stftGateAmount", "highBandRebuild", "dynamicBandTame"] as const) {
+      const changed = processAudio(audio, { ...flat, [control]: preset[control] }, analysis).audio.channels[0];
+      expect(rms(changed.map((sample, i) => sample - baseline[i]))).toBeGreaterThan(0.0001);
+    }
   });
 
   it("Iris Fold Open returns added and removed monitor layers for mono audio", () => {

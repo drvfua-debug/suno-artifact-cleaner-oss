@@ -189,6 +189,7 @@ export type ProcessingParams = {
   bassMonoHz: number;
   masterStereoWidth: number;
   lookaheadLimiter: boolean;
+  bypassLimiter?: boolean;
   mobileEqEnabled: boolean;
   mobileEqPresetId: string;
   mobileEqStrength: number;

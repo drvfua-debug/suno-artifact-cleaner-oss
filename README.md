@@ -67,10 +67,10 @@ http://localhost:3000
 
 ## CLI for Codex and other agents
 
-Use Node.js 20.11 or later and put `ffmpeg` and `ffprobe` on your PATH. Install the CLI from [GitHub Releases](https://github.com/drvfua-debug/suno-artifact-cleaner-oss/releases).
+Use Node.js 20.11 or later and put `ffmpeg` and `ffprobe` on your PATH. Download the CLI package from the release page. [GitHub Releases](https://github.com/drvfua-debug/suno-artifact-cleaner-oss/releases)
 
 ```bash
-npm install -g https://github.com/drvfua-debug/suno-artifact-cleaner-oss/releases/download/v0.1.0/suno-artifact-cleaner-0.1.0.tgz
+npm install -g ./suno-artifact-cleaner-0.1.0.tgz
 suno-artifact-cleaner --help
 ```
 

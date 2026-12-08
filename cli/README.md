@@ -16,10 +16,10 @@ On Debian or Ubuntu, use APT.
 sudo apt install ffmpeg
 ```
 
-Install the released package.
+Download and install the released package. [GitHub Releases](https://github.com/drvfua-debug/suno-artifact-cleaner-oss/releases)
 
 ```bash
-npm install -g https://github.com/drvfua-debug/suno-artifact-cleaner-oss/releases/download/v0.1.0/suno-artifact-cleaner-0.1.0.tgz
+npm install -g ./suno-artifact-cleaner-0.1.0.tgz
 suno-artifact-cleaner --version
 ```
 

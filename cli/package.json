@@ -1,6 +1,6 @@
 {
   "name": "suno-artifact-cleaner",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Local audio artifact analysis and repair for AI-generated music",
   "license": "MIT",
   "repository": {

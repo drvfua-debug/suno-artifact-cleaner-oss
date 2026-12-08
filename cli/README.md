@@ -19,7 +19,7 @@ sudo apt install ffmpeg
 Download and install the released package. [GitHub Releases](https://github.com/drvfua-debug/suno-artifact-cleaner-oss/releases)
 
 ```bash
-npm install -g ./suno-artifact-cleaner-0.1.0.tgz
+npm install -g ./suno-artifact-cleaner-0.1.1.tgz
 suno-artifact-cleaner --version
 ```
 
@@ -30,7 +30,7 @@ The source build uses Node.js 20.11–24. Run these commands from the repository
 ```bash
 npm ci
 npm run pack:cli
-npm install -g ./suno-artifact-cleaner-0.1.0.tgz
+npm install -g ./suno-artifact-cleaner-0.1.1.tgz
 suno-artifact-cleaner --version
 ```
 

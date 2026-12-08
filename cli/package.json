@@ -1,0 +1,21 @@
+{
+  "name": "suno-artifact-cleaner",
+  "version": "0.1.0",
+  "description": "Local audio artifact analysis and repair for AI-generated music",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/drvfua-debug/suno-artifact-cleaner-oss.git",
+    "directory": "cli"
+  },
+  "type": "commonjs",
+  "bin": {
+    "suno-artifact-cleaner": "./dist/cli/index.js"
+  },
+  "files": [
+    "dist/"
+  ],
+  "engines": {
+    "node": ">=20.11.0"
+  }
+}

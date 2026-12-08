@@ -1,7 +1,14 @@
 import { describe, expect, it } from "vitest";
 import { analyzeAudio, makeTemporalCurve, selectReferenceProfile } from "@/lib/audio/analysis";
-import { peak, rms } from "@/lib/audio/metrics";
+import { estimateTruePeak, peak, rms } from "@/lib/audio/metrics";
 import type { AudioBufferData } from "@/lib/audio/types";
+
+it("estimates an intersample peak above the sampled peak of a phase-shifted tone", () => {
+  const samples = Float32Array.from({ length: 64 }, (_, i) => Math.sin(i * Math.PI / 4 + Math.PI / 8));
+  const truePeak = estimateTruePeak(samples);
+  expect(truePeak).toBeGreaterThan(peak(samples) + 0.05);
+  expect(Math.abs(truePeak - 1)).toBeLessThan(0.01);
+});
 
 function sine(freq: number, t: number, sampleRate: number): number {
   return Math.sin(2 * Math.PI * freq * t / sampleRate);

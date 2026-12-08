@@ -15,7 +15,12 @@ function exportSample(data: AudioBufferData, channel: number, index: number, len
   return sample;
 }
 
-export function encodeWav(data: AudioBufferData, bitDepth: 16 | 24 = 16): Blob {
+export function encodeWav(
+  data: AudioBufferData,
+  bitDepth: 16 | 24 = 16,
+  options: { fadeTail?: boolean } = {}
+): Blob {
+  const fadeTail = options.fadeTail !== false;
   const channels = data.channels.length;
   const length = data.channels[0]?.length ?? 0;
   const bytesPerSample = bitDepth === 24 ? 3 : 2;
@@ -52,14 +57,16 @@ export function encodeWav(data: AudioBufferData, bitDepth: 16 | 24 = 16): Blob {
   };
   for (let i = 0; i < length; i++) {
     for (let ch = 0; ch < channels; ch++) {
-      let sample = clamp(exportSample(data, ch, i, length), -1, 1);
+      const raw = fadeTail ? exportSample(data, ch, i, length) : (data.channels[ch][i] ?? 0);
+      let sample = clamp(raw, -1, 1);
       if (bitDepth === 16) {
         const tpdfDither = (nextDither() + nextDither()) / 65536;
         sample = clamp(sample + tpdfDither, -1, 1);
-        view.setInt16(offset, sample < 0 ? sample * 0x8000 : sample * 0x7fff, true);
+        const value = Math.round(sample < 0 ? sample * 0x8000 : sample * 0x7fff);
+        view.setInt16(offset, clamp(value, -32768, 32767), true);
         offset += 2;
       } else {
-        const value = Math.round(sample < 0 ? sample * 0x800000 : sample * 0x7fffff);
+        const value = clamp(Math.round(sample < 0 ? sample * 0x800000 : sample * 0x7fffff), -8388608, 8388607);
         view.setUint8(offset++, value & 0xff);
         view.setUint8(offset++, (value >> 8) & 0xff);
         view.setUint8(offset++, (value >> 16) & 0xff);

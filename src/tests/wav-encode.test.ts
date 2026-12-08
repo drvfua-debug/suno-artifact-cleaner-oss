@@ -37,4 +37,12 @@ describe("wav encoder", () => {
     const lastSample = view.getInt16(buffer.byteLength - 2, true);
     expect(lastSample).toBe(0);
   });
+
+  it("rounds dithered 16-bit PCM and clamps full-scale values", async () => {
+    const samples = Float32Array.of(-100.4 / 32768, -1, 1, 2, -2);
+    const wav = encodeWav({ sampleRate: 44100, channels: [samples] }, 16, { fadeTail: false });
+    const view = new DataView(await wav.arrayBuffer());
+    const pcm = Array.from({ length: samples.length }, (_, i) => view.getInt16(44 + i * 2, true));
+    expect(pcm).toEqual([-101, -32768, 32767, 32767, -32768]);
+  });
 });

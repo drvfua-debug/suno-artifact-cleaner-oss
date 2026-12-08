@@ -1,4 +1,5 @@
 import { makeTemporalCurve } from "./analysis";
+import { lookaheadSoftLimiterStereo } from "./limiter";
 import { makeHannWindow, fft } from "./stft";
 import { ampToDb, clamp, dbToAmp, estimateLufs, peak } from "./metrics";
 import type { AudioAnalysis, AudioBufferData, ProcessingParams, ProcessingResult } from "./types";
@@ -76,21 +77,6 @@ function applyGain(channels: Float32Array[], gain: number): Float32Array[] {
     for (let i = 0; i < channel.length; i++) out[i] = (Number.isFinite(channel[i]) ? channel[i] : 0) * gain;
     return out;
   });
-}
-
-function lookaheadLimiter(samples: Float32Array, ceilingDb = -1, lookaheadSamples = 256): Float32Array {
-  const ceiling = dbToAmp(Math.min(ceilingDb, -0.01));
-  const out = new Float32Array(samples.length);
-  let gain = 1;
-  for (let i = 0; i < samples.length; i++) {
-    let futurePeak = 0;
-    const end = Math.min(samples.length, i + lookaheadSamples);
-    for (let j = i; j < end; j++) futurePeak = Math.max(futurePeak, Math.abs(samples[j] || 0));
-    const target = futurePeak > ceiling ? ceiling / Math.max(1e-9, futurePeak) : 1;
-    gain = target < gain ? target : Math.min(1, gain * 0.9992 + target * 0.0008);
-    out[i] = clamp(Math.tanh(((samples[i] || 0) * gain) / ceiling) * ceiling, -ceiling, ceiling);
-  }
-  return out;
 }
 
 function frameRms(input: Float32Array, start: number, size: number): number {
@@ -206,10 +192,9 @@ function spectralGate(input: Float32Array, sampleRate: number, amount: number): 
   return { processed: out, removed };
 }
 
-function highBandRebuild(input: Float32Array, sampleRate: number, params: ProcessingParams, analysis?: AudioAnalysis): Float32Array {
+function highBandRebuild(input: Float32Array, sampleRate: number, amount: number, analysis?: AudioAnalysis): Float32Array {
   const loss = clamp((analysis?.highFrequencyLossScore ?? 0) / 100, 0, 1);
-  const control = clamp(Math.max(params.highBandRebuild ?? 0, 55), 0, 100) / 100;
-  if (loss < 0.16 && control < 0.2) return new Float32Array(input.length);
+  const control = amount / 100;
   let band = runBiquad(input, highpass(sampleRate, 7600, 0.72));
   band = runBiquad(band, peaking(sampleRate, 10200, 0.9, 3.2));
   const shaped = new Float32Array(input.length);
@@ -238,18 +223,44 @@ function highBandRebuild(input: Float32Array, sampleRate: number, params: Proces
   return layer;
 }
 
-function dynamicBandTame(input: Float32Array, sampleRate: number, params: ProcessingParams, analysis?: AudioAnalysis): Float32Array {
-  const amount = clamp(Math.max(params.dynamicBandTame ?? 0, 58), 0, 100) / 100;
+function dynamicBandTame(input: Float32Array, sampleRate: number, amount: number, analysis?: AudioAnalysis): Float32Array {
+  const strength = amount / 100;
   const sibilance = clamp((analysis?.scores.sibilance ?? 45) / 100, 0, 1);
   const metallic = clamp((analysis?.scores.metallic ?? 45) / 100, 0, 1);
   const hiss = clamp((analysis?.scores.hiss ?? 45) / 100, 0, 1);
-  const sibCut = -(1 + sibilance * 1.6) * amount;
-  const glassCut = -(3 + Math.max(metallic, hiss) * 3) * amount;
-  const edgeCut = -(6 + hiss * 5) * amount;
+  const sibCut = -(1 + sibilance * 1.6) * strength;
+  const glassCut = -(3 + Math.max(metallic, hiss) * 3) * strength;
+  const edgeCut = -(6 + hiss * 5) * strength;
   let out = runBiquad(input, peaking(sampleRate, 6600, 1.7, sibCut));
   out = runBiquad(out, peaking(sampleRate, 11800, 1.0, glassCut));
   out = runBiquad(out, peaking(sampleRate, safeFrequency(sampleRate, 19000), 0.55, edgeCut));
   return out;
+}
+
+export function applyIrisFoldSafePass(
+  channels: Float32Array[],
+  sampleRate: number,
+  params: ProcessingParams,
+  analysis?: AudioAnalysis
+): Float32Array[] {
+  const gateAmount = clamp(params.stftGateAmount ?? 0, 0, 60) * 0.55;
+  const tameAmount = clamp(params.dynamicBandTame ?? 0, 0, 60) * 0.45;
+  const rebuildAmount = clamp(params.highBandRebuild ?? 0, 0, 35) * 0.5;
+  if (gateAmount <= 0 && tameAmount <= 0 && rebuildAmount <= 0) return channels;
+
+  return channels.map((channel) => {
+    let out = gateAmount > 0 ? spectralGate(channel, sampleRate, gateAmount).processed : new Float32Array(channel);
+    if (tameAmount > 0) {
+      out = dynamicBandTame(out, sampleRate, tameAmount, analysis);
+    }
+    if (rebuildAmount > 0) {
+      const layer = highBandRebuild(out, sampleRate, rebuildAmount, analysis);
+      for (let i = 0; i < out.length; i++) {
+        out[i] = clamp(out[i] + layer[i] * 0.45, -1, 1);
+      }
+    }
+    return out;
+  });
 }
 
 export function processIrisFoldOpen(
@@ -261,25 +272,13 @@ export function processIrisFoldOpen(
   const stftGateAmount = clamp(Math.max(params.stftGateAmount ?? 0, 72), 0, 100);
   const highBandRebuildAmount = clamp(Math.max(params.highBandRebuild ?? 0, 55), 0, 100);
   const dynamicBandTameAmount = clamp(Math.max(params.dynamicBandTame ?? 0, 62), 0, 100);
-  const openParams = {
-    ...params,
-    stftGateAmount,
-    highBandRebuild: highBandRebuildAmount,
-    dynamicBandTame: dynamicBandTameAmount,
-    masteringEnabled: true,
-    autoLoudness: true,
-    targetLufs: -14,
-    truePeakCeilingDb: -1,
-    lookaheadLimiter: true
-  };
-
   let removedLayer: Float32Array[] = data.channels.map((channel) => new Float32Array(channel.length));
   let addedLayer: Float32Array[] = data.channels.map((channel) => new Float32Array(channel.length));
   let channels: Float32Array[] = data.channels.map((channel, index) => {
     const cleaned = runBiquad(removeDcOffset(channel), highpass(sampleRate, 20));
     const gated = spectralGate(cleaned, sampleRate, stftGateAmount);
-    let tamed = dynamicBandTame(gated.processed, sampleRate, openParams, analysis);
-    const layer = highBandRebuild(tamed, sampleRate, openParams, analysis);
+    const tamed = dynamicBandTame(gated.processed, sampleRate, dynamicBandTameAmount, analysis);
+    const layer = highBandRebuild(tamed, sampleRate, highBandRebuildAmount, analysis);
     const out = new Float32Array(tamed.length);
     for (let i = 0; i < out.length; i++) {
       out[i] = (Number.isFinite(tamed[i]) ? tamed[i] : 0) + (Number.isFinite(layer[i]) ? layer[i] : 0);
@@ -297,10 +296,12 @@ export function processIrisFoldOpen(
     addedLayer = applyGain(addedLayer, gain);
   }
 
-  const lookahead = Math.floor(sampleRate * 0.006);
-  channels = channels.map((channel) => lookaheadLimiter(channel, -1, lookahead));
-  removedLayer = removedLayer.map((channel) => lookaheadLimiter(channel, -1, lookahead));
-  addedLayer = addedLayer.map((channel) => lookaheadLimiter(channel, -1, lookahead));
+  if (!params.bypassLimiter) {
+    const lookahead = Math.floor(sampleRate * 0.006);
+    channels = lookaheadSoftLimiterStereo(channels, -1, lookahead);
+    removedLayer = lookaheadSoftLimiterStereo(removedLayer, -1, lookahead);
+    addedLayer = lookaheadSoftLimiterStereo(addedLayer, -1, lookahead);
+  }
   const maxPeak = Math.max(0, ...channels.map((channel) => peak(channel)));
 
   return {
@@ -312,7 +313,7 @@ export function processIrisFoldOpen(
       "Iris Fold Open: high-band rebuild",
       "Iris Fold Open: dynamic band tame",
       "Iris Fold Open: -14 LUFS approximate finalize",
-      "Iris Fold Open: lookahead true peak limiter"
+      params.bypassLimiter ? "Limiter: bypassed (stem mode)" : "Iris Fold Open: lookahead true peak limiter"
     ],
     peakDb: ampToDb(maxPeak),
     temporalProcessingCurve: analysis?.temporalProcessingCurve ?? makeTemporalCurve(analysis?.timelineMetrics ?? []),

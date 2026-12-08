@@ -68,3 +68,15 @@ suno-artifact-cleaner visualize "./cleaned.wav" -o "./after.png"
 Example prompt for Codex
 
 > `suno-artifact-cleaner` で `./input.mp3` を解析し、`--strategy conservative` で `./cleaned.wav` に補正してください。`visualize` で補正前後の PNG を作って開き、波形とスペクトログラムを比較してください。`compare` の JSON も使って、金属感・歯擦音・True Peak 推定値の変化を報告してください。
+
+### Mixing a stem ZIP with Sweet DAW
+
+Run `sweet-daw guide` for a Japanese agent workflow covering noise repair, mastering, and mix diagnosis. Use `sweet-daw denoise song.wav -o cleaned.wav` to repair a finished mix or `sweet-daw master cleaned.wav -o master.wav` for a separate mastering pass when requested.
+
+Sweet DAW can call this CLI to repair individual stems before applying AIMIX. Use the exported WAV for the final artifact and mastering check. [Sweet DAW CLI](https://github.com/drvfua-debug/sweet-daw-open/tree/main/cli)
+
+```sh
+sweet-daw finish "./stems.zip" --clean-stems -o "./mix.wav" > aimix.json
+suno-artifact-cleaner check "./mix.wav" > master-check.json
+suno-artifact-cleaner visualize "./mix.wav" -o "./mix.png"
+```

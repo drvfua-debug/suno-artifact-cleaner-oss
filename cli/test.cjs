@@ -72,6 +72,38 @@ test("repairs, compares and checks an exported WAV", () => {
   assert.equal(auto.bitDepth, 16);
 });
 
+test("preview compares automatic strategies without creating files or changing the input", () => {
+  const source = readFileSync(wav);
+  const files = readdirSync(folder);
+  const preview = report("preview", wav);
+  assert.deepEqual(readdirSync(folder), files);
+  assert.deepEqual(readFileSync(wav), source);
+  assert.equal(preview.stemMode, false);
+  assert.deepEqual(preview.candidates.map((c) => c.strategy), ["conservative", "balanced", "more_repair"]);
+  for (const candidate of preview.candidates) {
+    const output = join(folder, `preview-${candidate.strategy}.wav`);
+    const repaired = report("repair", wav, "--strategy", candidate.strategy, "-o", output);
+    assert.deepEqual(preview.before.scores, repaired.before.scores);
+    assert.equal(candidate.presetId, repaired.presetId);
+    assert.equal(candidate.repairAmount, repaired.params.repairAmount);
+    assert.deepEqual(candidate.after.scores, repaired.after.scores);
+    assert.deepEqual(candidate.deltas, repaired.comparison.deltas);
+    assert.deepEqual(candidate.adviceIds, repaired.comparison.advice.map((item) => item.id));
+    assert.equal(candidate.after.worstSection.startSec, repaired.after.degradationSummary.maxScoreStartSec);
+  }
+});
+
+test("preview supports MP3 and rejects repair-only flags before decoding", () => {
+  assert.equal(report("preview", mp3).format, "MP3");
+  const output = join(folder, "not-written.wav");
+  for (const args of [["-o", output], ["--strategy", "balanced"], ["--preset", "natural"], ["--bit-depth", "24"]]) {
+    const result = run("preview", "missing.wav", ...args);
+    assert.equal(result.status, 2);
+    assert.equal(result.stdout, "");
+  }
+  assert.ok(!readdirSync(folder).includes("not-written.wav"));
+});
+
 test("Iris Fold Safe changes the WAV through its spectral controls", async () => {
   const { readAudio } = require("./dist/cli/readAudio.js");
   const { processAudio } = require("./dist/src/lib/audio/dsp.js");
@@ -98,6 +130,13 @@ test("24-bit stem repair bypasses the limiter and tail fade while keeping the co
     "-v", "error", "-f", "lavfi", "-i", "aevalsrc=0.995*sin(2*PI*440*t):s=48000:d=0.2",
     "-c:a", "pcm_s24le", source
   ]);
+
+  const stemPreview = report("preview", source, "--stem-mode");
+  const autoStem = report("repair", source, "--stem-mode", "-o", join(folder, "auto-stem.wav"));
+  assert.equal(stemPreview.stemMode, true);
+  const balanced = stemPreview.candidates.find((item) => item.strategy === "balanced");
+  assert.deepEqual(balanced.deltas, autoStem.comparison.deltas);
+  assert.equal(balanced.after.estimatedTruePeakDb, autoStem.after.estimatedTruePeakDb);
 
   const repaired = report("repair", source, "--preset", "decay-strong", "-o", output, "--stem-mode", "--bit-depth", "24");
   assert.equal(repaired.bitDepth, 24);

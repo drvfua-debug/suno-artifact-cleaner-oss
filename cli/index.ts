@@ -8,11 +8,13 @@ import { processAudio } from "../src/lib/audio/dsp";
 import { encodeWav } from "../src/lib/audio/encodeWav";
 import { buildFinishCheck, compareAnalyses } from "../src/lib/audio/masterCheck";
 import { applyPreset, defaultParams, presets } from "../src/lib/audio/presets";
-import { buildRecommendedParams, type RepairStrategy } from "../src/lib/audio/recommendation";
+import { buildRecommendedParams, buildRepairOptions, type RepairStrategy } from "../src/lib/audio/recommendation";
+import type { AudioAnalysis, ProcessingParams } from "../src/lib/audio/types";
 import { readAudio, visualizeAudio } from "./readAudio";
 
 const help = `Usage:
   suno-artifact-cleaner analyze <input>
+  suno-artifact-cleaner preview <input> [--stem-mode]
   suno-artifact-cleaner repair <input> --output <output.wav> [--bit-depth 16|24]
                               [--preset <id> | --strategy conservative|balanced|more_repair] [--stem-mode]
   suno-artifact-cleaner compare <before> <after>
@@ -22,6 +24,7 @@ const help = `Usage:
   suno-artifact-cleaner --help | --version
 
 Input: local mono/stereo WAV or MP3 (FFmpeg and ffprobe required).
+Preview runs all three automatic strategies in memory and writes only JSON (no audio files).
 Repair defaults: automatic preset, balanced strategy, 16-bit WAV.
 --stem-mode: repair stems without tone enhancement, mastering, limiting or export tail fade.
 Output files must be new. Commands write one JSON object to stdout.
@@ -69,6 +72,36 @@ async function saveNewFile(filename: string, contents: Uint8Array) {
   }
 }
 
+function repairParams(baseParams: ProcessingParams, stemMode: boolean): ProcessingParams {
+  return stemMode
+    ? {
+        ...baseParams,
+        vocalForward: 0,
+        bassEnhance: 0,
+        vocalBody: 0,
+        mixWarmth: 0,
+        toneLeveling: 0,
+        masteringEnabled: false,
+        autoLoudness: false,
+        mobileEqEnabled: false,
+        mobileEqDeharshEnabled: false,
+        bypassLimiter: true
+      }
+    : baseParams;
+}
+
+function previewMetrics(analysis: AudioAnalysis) {
+  const { estimatedTruePeakDb, estimatedLufs, clippingCount, scores, degradationSummary } = analysis;
+  return {
+    estimatedTruePeakDb, estimatedLufs, clippingCount, scores,
+    worstSection: {
+      startSec: degradationSummary.maxScoreStartSec,
+      endSec: degradationSummary.maxScoreEndSec,
+      score: degradationSummary.maxScore
+    }
+  };
+}
+
 async function run(args: string[]) {
   const [command, ...commandArgs] = args;
   if (!command || (args.length === 1 && (command === "--help" || command === "-h"))) {
@@ -80,7 +113,7 @@ async function run(args: string[]) {
     process.stdout.write(`${version}\n`);
     return;
   }
-  if (!["analyze", "repair", "compare", "check", "visualize", "presets"].includes(command)) {
+  if (!["analyze", "preview", "repair", "compare", "check", "visualize", "presets"].includes(command)) {
     throw new UsageError(`Unknown command: ${command}`);
   }
 
@@ -99,7 +132,9 @@ async function run(args: string[]) {
     process.stdout.write(help);
     return;
   }
-  const allowedOptions = command === "repair" ? Object.keys(repairOptions) : command === "visualize" ? ["output"] : [];
+  const allowedOptions = command === "repair" ? Object.keys(repairOptions)
+    : command === "preview" ? ["stem-mode"]
+    : command === "visualize" ? ["output"] : [];
   if (Object.keys(values).some((name) => name !== "help" && !allowedOptions.includes(name))) {
     throw new UsageError(`${command} received an option it does not support.`);
   }
@@ -145,21 +180,7 @@ async function run(args: string[]) {
     const recommended = preset === undefined ? buildRecommendedParams(before, format, defaultParams, mode) : undefined;
     const stemMode = Boolean(values["stem-mode"]);
     const baseParams = recommended?.params ?? applyPreset(defaultParams, preset ?? "");
-    const params = stemMode
-      ? {
-          ...baseParams,
-          vocalForward: 0,
-          bassEnhance: 0,
-          vocalBody: 0,
-          mixWarmth: 0,
-          toneLeveling: 0,
-          masteringEnabled: false,
-          autoLoudness: false,
-          mobileEqEnabled: false,
-          mobileEqDeharshEnabled: false,
-          bypassLimiter: true
-        }
-      : baseParams;
+    const params = repairParams(baseParams, stemMode);
     const result = processAudio(audio, params, before);
     const after = analyzeAudio(result.audio);
     const wav = await encodeWav(result.audio, bitDepth, { fadeTail: !stemMode }).arrayBuffer();
@@ -176,7 +197,20 @@ async function run(args: string[]) {
 
   const { audio, format } = await readAudio(input);
   const analysis = analyzeAudio(audio);
-  if (command === "analyze") {
+  if (command === "preview") {
+    const stemMode = Boolean(values["stem-mode"]);
+    // Share one decode and retain only the metrics from each sequential DSP pass.
+    const candidates = buildRepairOptions(analysis, format).map(({ id, recommendation, params }) => {
+      const processed = processAudio(audio, repairParams(params, stemMode), analysis);
+      const after = analyzeAudio(processed.audio);
+      const { deltas, advice } = compareAnalyses(analysis, after);
+      return {
+        strategy: id, presetId: recommendation.presetId, repairAmount: params.repairAmount,
+        after: previewMetrics(after), deltas, adviceIds: advice.map((item) => item.id)
+      };
+    });
+    writeReport({ input, format, stemMode, before: previewMetrics(analysis), candidates });
+  } else if (command === "analyze") {
     writeReport({ input, format, analysis, ...buildRecommendedParams(analysis, format) });
   } else if (command === "check") {
     writeReport({ input, format, analysis, finishCheck: buildFinishCheck(analysis) });

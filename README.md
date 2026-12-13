@@ -9,36 +9,29 @@ Suno Artifact Cleaner helps detect and reduce harshness, sibilance, metallic hig
 - Japanese UI: [https://drvf.net/lando_hp/artifactcleaner/](https://drvf.net/lando_hp/artifactcleaner/)
 - English UI: [https://drvf.net/lando_hp/artifactcleaner_eg/](https://drvf.net/lando_hp/artifactcleaner_eg/)
 
-## Screenshots
+## First listen
 
-Screenshots are planned. See [docs/screenshots/README.md](docs/screenshots/README.md).
+Audio stays on your device. [日本語の使い方](docs/USER_GUIDE.md)
 
-## Features
+1. In **Repair**, drop a WAV or MP3 and start with the automatic recommendation. For noise that builds up late in a track, loop the highest-scoring section in the Song Fix timeline.
+2. Apply the settings. Compare **Original** and **Processed** at matched loudness. Listen to **Removed**: if the vocal or cymbals come through clearly, back off the repair. **Added** lets you check enhancements separately.
+3. Save a 16-bit WAV. Use **Compare** to check the saved file against the source and **Finish Check** to inspect peak and loudness risks. **Report** exports `analysis-report.json`.
 
-- WAV and MP3 input
-- 16-bit PCM WAV export in the browser, with 24-bit export also available in the CLI
-- Browser-only decoding, analysis, processing, preview, and export
-- Automatic analysis after upload
-- Automatic recommended repair type selection
-- Song Fix timeline for long-song artifact growth
-- Reference Section selection for comparing stable early audio against later sections
-- Scores for harshness, sibilance, metallic tone, hiss, mud, clipping, and high-frequency loss
-- Original / Processed / Removed / Added monitoring
-- Separate subtractive repair and additive enhancement controls
-- Easy mastering is OFF by default
-- `analysis-report.json` export
-- Static hosting support
+Easy mastering starts off. Keep it separate from cleanup so you can tell which adjustment helped.
 
-## Basic Flow
+## Compare repair strengths without exporting (source checkout)
 
-1. Drop a WAV or MP3 file.
-2. The app analyzes it automatically.
-3. The recommended repair type is selected automatically.
-4. Adjust Song Fix or Manual controls if needed.
-5. Press **Apply Current Settings**.
-6. Compare Original / Processed / Removed / Added.
-7. Save the processed WAV.
-8. Export `analysis-report.json` if needed.
+Build the CLI from the repository root with Node.js 20.11–24, `ffmpeg` and `ffprobe` on your PATH:
+
+```bash
+npm ci
+npm run build:cli
+node cli/dist/cli/index.js preview "song.wav"
+```
+
+`preview` runs conservative, balanced and stronger repair on the same input. Compare the change in hiss or sibilance against high-frequency loss and peak headroom before choosing a setting. It prints JSON, not audio, and does not write any files. Use `--stem-mode` for individual stems. [How to read the results](cli/README.md#preview-from-source)
+
+This command is **not** in the published CLI 0.1.1 tarball. The [released commands](#released-cli) still work without a source checkout.
 
 ## Song Fix Concept
 
@@ -52,10 +45,10 @@ LUFS and True Peak are approximations in this MVP. The analysis code is separate
 
 WAV export applies a very short tail fade and final zeroing to reduce end-of-file click noise.
 
-## Setup
+## Run the browser app locally
 
 ```bash
-npm install
+npm ci
 npm run dev
 ```
 
@@ -65,7 +58,7 @@ Open:
 http://localhost:3000
 ```
 
-## CLI for Codex and other agents
+## Released CLI
 
 Use Node.js 20.11 or later and put `ffmpeg` and `ffprobe` on your PATH. Download the CLI package from the release page. [GitHub Releases](https://github.com/drvfua-debug/suno-artifact-cleaner-oss/releases)
 
@@ -117,6 +110,8 @@ The browser app processes audio on the device. The CLI reads and writes local fi
 
 ## Known Limitations
 
+- Scores are listening guides, not proof that artifacts are gone. Stronger repair can also remove brightness.
+- The CLI accepts local mono/stereo WAV and MP3 at 8–192 kHz, up to 256 MiB of decoded float PCM per input. It can export 16- or 24-bit WAV.
 - LUFS and True Peak are approximate.
 - MP3 is supported for input, but export is WAV.
 - Very long or large files can use significant browser memory.

@@ -36,6 +36,28 @@ suno-artifact-cleaner --version
 
 To run from a checkout without a global install, use `npm run build:cli`, then replace `suno-artifact-cleaner` with `node cli/dist/cli/index.js` in the examples below. Installing the built tarball only requires the CLI's system prerequisites.
 
+### Preview from source
+
+This checkout adds `preview`; the published 0.1.1 package does not include it. From the repository root, run `npm ci` and `npm run build:cli`, then:
+
+```bash
+node cli/dist/cli/index.js preview "./input.mp3"
+node cli/dist/cli/index.js preview "./vocals.wav" --stem-mode
+```
+
+The CLI decodes once, runs three full repair passes **sequentially**, and prints a single JSON object. It never exports audio or selects a winner. For a quick diagnosis without the extra processing, use `analyze` instead.
+
+- Compare `before` with each `candidates[].after`. The strategies are `conservative`, `balanced`, and `more_repair`. The same preset ID can have different repair amounts.
+- `deltas` uses the same after-minus-before units as `compare`. Lower hiss with higher `highFrequencyLossDelta` can mean a duller result. Check `after.estimatedTruePeakDb` and `clippingCount` too, especially with the limiter bypassed in stem mode.
+- `worstSection` gives the start and end in seconds and the degradation score for **each** analysis. The location can change. A score of zero is not a warning. `adviceIds` identifies the matching comparison notes.
+
+To save a candidate, run `repair` with its **strategy** (not just its preset ID) and the same stem flag. The preview measures the DSP output before quantization and any tail fade. Listen to the exported WAV and verify it with `compare`.
+
+```bash
+node cli/dist/cli/index.js repair "./vocals.wav" --strategy conservative --stem-mode --bit-depth 24 -o "./vocals-clean.wav"
+node cli/dist/cli/index.js compare "./vocals.wav" "./vocals-clean.wav"
+```
+
 ## Commands
 
 | Command | JSON result |

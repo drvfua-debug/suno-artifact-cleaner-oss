@@ -18,6 +18,7 @@ function formatTime(seconds: number): string {
 
 export function WaveformView({ original, processed, loop }: Props) {
   const ref = useRef<HTMLCanvasElement>(null);
+  const duration = original ? original.channels[0].length / original.sampleRate : 0;
   useEffect(() => {
     const canvas = ref.current;
     if (!canvas || !original) return;
@@ -28,7 +29,6 @@ export function WaveformView({ original, processed, loop }: Props) {
     const height = canvas.height = 170 * dpr;
     const axisHeight = 26 * dpr;
     const waveHeight = height - axisHeight;
-    const duration = original.channels[0].length / original.sampleRate;
     ctx.clearRect(0, 0, width, height);
     ctx.fillStyle = "#0b1220";
     ctx.fillRect(0, 0, width, height);
@@ -39,18 +39,20 @@ export function WaveformView({ original, processed, loop }: Props) {
     ctx.lineTo(width, waveHeight);
     ctx.stroke();
     const draw = (data: AudioBufferData, color: string, yScale: number) => {
-      const samples = data.channels[0];
-      const step = Math.max(1, Math.floor(samples.length / width));
-      const stride = Math.max(1, Math.floor(step / 96));
+      const length = data.channels[0].length;
       ctx.strokeStyle = color;
       ctx.lineWidth = dpr;
       ctx.beginPath();
       for (let x = 0; x < width; x++) {
-        let min = 1, max = -1;
-        const end = Math.min(samples.length, (x + 1) * step);
-        for (let i = x * step; i < end; i += stride) {
-          min = Math.min(min, samples[i]);
-          max = Math.max(max, samples[i]);
+        // Include every channel and the tail so a short, one-sided peak stays visible.
+        let min = 0, max = 0;
+        const start = Math.floor(x * length / width);
+        const end = Math.min(length, Math.max(start + 1, Math.floor((x + 1) * length / width)));
+        for (const samples of data.channels) {
+          for (let i = start; i < end; i++) {
+            min = Math.min(min, samples[i]);
+            max = Math.max(max, samples[i]);
+          }
         }
         ctx.moveTo(x, waveHeight / 2 + min * waveHeight * yScale);
         ctx.lineTo(x, waveHeight / 2 + max * waveHeight * yScale);
@@ -59,10 +61,6 @@ export function WaveformView({ original, processed, loop }: Props) {
     };
     draw(original, "#38bdf8", 0.42);
     if (processed) draw(processed, "#f59e0b", 0.36);
-    if (loop) {
-      ctx.fillStyle = "rgba(250, 204, 21, 0.14)";
-      ctx.fillRect((loop.start / duration) * width, 0, ((loop.end - loop.start) / duration) * width, waveHeight);
-    }
     const tickCount = width < 520 * dpr ? 4 : 6;
     ctx.font = `${11 * dpr}px ui-sans-serif, system-ui, sans-serif`;
     ctx.textBaseline = "top";
@@ -87,6 +85,16 @@ export function WaveformView({ original, processed, loop }: Props) {
       ctx.fillStyle = "#f59e0b";
       ctx.fillText("Processed", 78 * dpr, 8 * dpr);
     }
-  }, [original, processed, loop]);
-  return <canvas ref={ref} className="h-[170px] w-full rounded border border-line bg-panel2" />;
+  }, [original, processed, duration]);
+
+  // Moving between candidates must not trigger a full re-scan of a long track.
+  return (
+    <div className="relative overflow-hidden rounded">
+      <canvas ref={ref} className="h-[170px] w-full rounded border border-line bg-panel2" />
+      {loop && duration > 0 && (
+        <div aria-hidden className="pointer-events-none absolute top-0 bottom-[26px] bg-yellow-400/[0.14]"
+          style={{ left: `${100 * loop.start / duration}%`, width: `${100 * (loop.end - loop.start) / duration}%` }} />
+      )}
+    </div>
+  );
 }

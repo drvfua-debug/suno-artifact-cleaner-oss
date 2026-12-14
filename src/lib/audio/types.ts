@@ -132,10 +132,19 @@ export type TemporalCurvePoint = {
   limiterAmount: number;
 };
 
+export type ChannelLevel = {
+  peakDb: number;
+  estimatedTruePeakDb: number;
+  clippingCount: number;
+  firstClippingSec: number | null;
+};
+
 export type AudioAnalysis = {
   duration: number;
   sampleRate: number;
   channels: number;
+  // In source order. Older reports did not include channel-level measurements.
+  channelLevels?: ChannelLevel[];
   peakDb: number;
   rmsDb: number;
   crestFactor: number;

@@ -4,7 +4,7 @@ import { Download, FastForward, Pause, Play, Repeat, Rewind, Wand2 } from "lucid
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { makeDifference } from "@/lib/audio/dsp";
 import { encodeWav } from "@/lib/audio/encodeWav";
-import { clamp, dbToAmp, estimateLufs, mergeToMono } from "@/lib/audio/metrics";
+import { clamp, dbToAmp, estimatePlaybackLufs } from "@/lib/audio/metrics";
 import type { AudioBufferData, ProcessingResult } from "@/lib/audio/types";
 
 type Mode = "original" | "processed" | "removed" | "added";
@@ -59,6 +59,7 @@ export function AudioPlayer({ original, processed, loop, setLoop, loudnessMatch,
   const playingRef = useRef(false);
   const modeRef = useRef<Mode>("original");
   const positionRef = useRef(0);
+  const previousLoop = useRef(loop);
 
   const removedBuf = useMemo(
     () => result?.removedLayer ?? (original && processed ? makeDifference(original, processed, "removed") : undefined),
@@ -72,8 +73,8 @@ export function AudioPlayer({ original, processed, loop, setLoop, loudnessMatch,
 
   const playbackMatchGain = useMemo(() => {
     if (!original || !processed || !loudnessMatch) return 1;
-    const originalLufs = estimateLufs(mergeToMono(original));
-    const processedLufs = estimateLufs(mergeToMono(processed));
+    const originalLufs = estimatePlaybackLufs(original.channels);
+    const processedLufs = estimatePlaybackLufs(processed.channels);
     if (!Number.isFinite(originalLufs) || !Number.isFinite(processedLufs)) return 1;
     return dbToAmp(clamp(originalLufs - processedLufs, -8, 8));
   }, [original, processed, loudnessMatch]);
@@ -86,6 +87,7 @@ export function AudioPlayer({ original, processed, loop, setLoop, loudnessMatch,
 
   const active = resolveActive(mode);
   const duration = active ? active.channels[0].length / active.sampleRate : 0;
+  const loopAnchor = position >= duration ? 0 : position;
 
   // Keep refs in sync
   useEffect(() => { playingRef.current = playing; }, [playing]);
@@ -137,10 +139,17 @@ export function AudioPlayer({ original, processed, loop, setLoop, loudnessMatch,
     source.buffer = buffer;
     source.connect(gain);
     gain.connect(ctx.destination);
-    const maxOffset = Math.max(0, nextActive.channels[0].length / nextActive.sampleRate - 0.05);
-    const loopStart = loop?.start ?? 0;
-    const loopEnd = loop?.end ?? maxOffset;
-    const startOffset = Math.min(Math.max(loop ? loopStart : 0, useOffset), loop ? loopEnd : maxOffset);
+    const maxOffset = Math.max(0, buffer.duration - 0.05);
+    const loopStart = Math.max(0, loop?.start ?? 0);
+    const loopEnd = Math.min(buffer.duration, loop?.end ?? 0);
+    source.loop = loopEnd > loopStart;
+    if (source.loop) {
+      source.loopStart = loopStart;
+      source.loopEnd = loopEnd;
+    }
+    const startOffset = source.loop
+      ? (useOffset >= loopStart && useOffset < loopEnd ? useOffset : loopStart)
+      : clamp(useOffset, 0, maxOffset);
     source.start(0, startOffset);
     startedAtRef.current = ctx.currentTime;
     offsetRef.current = startOffset;
@@ -165,24 +174,35 @@ export function AudioPlayer({ original, processed, loop, setLoop, loudnessMatch,
     seekTo(positionRef.current + seconds, playingRef.current);
   }, [seekTo]);
 
-  // Position tracking interval
+  // The audio engine loops sample-accurately, even when the interval is throttled.
   useEffect(() => {
     const id = window.setInterval(() => {
       const ctx = ctxRef.current;
       if (!ctx || !playingRef.current) return;
       const pos = offsetRef.current + (ctx.currentTime - startedAtRef.current);
-      if (loop && pos >= loop.end) void play(loop.start, modeRef.current);
-      else setPosition(Math.min(pos, duration));
+      const source = sourceRef.current;
+      if (source?.loop && pos >= source.loopEnd) {
+        setPosition(source.loopStart + (pos - source.loopStart) % (source.loopEnd - source.loopStart));
+      } else setPosition(Math.min(pos, duration));
     }, 120);
     return () => window.clearInterval(id);
-  }, [duration, loop, play]);
+  }, [duration]);
 
   // Clear cache when source data changes
   useEffect(() => {
     bufferCacheRef.current = {};
     stop();
     setPosition(0);
-  }, [original, stop]);
+    setLoop(undefined);
+  }, [original, setLoop, stop]);
+
+  // Selecting a new incident must seek there, even if the playhead is past it.
+  useEffect(() => {
+    if (previousLoop.current === loop) return;
+    previousLoop.current = loop;
+    if (loop) seekTo(loop.start);
+    else if (playingRef.current && sourceRef.current?.loop) seekTo(positionRef.current);
+  }, [loop, seekTo]);
 
   // Clear processed/difference cache when processed changes
   useEffect(() => {
@@ -302,13 +322,15 @@ export function AudioPlayer({ original, processed, loop, setLoop, loudnessMatch,
               setLoop(
                 loop
                   ? undefined
-                  : { start: Math.max(0, position), end: Math.max(position + 5, position + 10) },
+                  : { start: loopAnchor, end: Math.min(duration, loopAnchor + 10) },
               )
             }
           >
             <Repeat className="h-4 w-4 shrink-0" />
             <span className="truncate">
-              {loop ? `${formatTime(loop.start)}-${formatTime(loop.end)}` : "Loop"}
+              {!loop ? "Loop" : loop.end - loop.start < 1
+                ? `${(1000 * (loop.end - loop.start)).toFixed(0)} ms`
+                : `${formatTime(loop.start)}-${formatTime(loop.end)}`}
             </span>
           </button>
           <button

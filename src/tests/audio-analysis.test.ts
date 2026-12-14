@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { analyzeAudio, makeTemporalCurve, selectReferenceProfile } from "@/lib/audio/analysis";
-import { estimateTruePeak, peak, rms } from "@/lib/audio/metrics";
+import { ampToDb, estimateLufs, estimatePlaybackLufs, estimateTruePeak, measureLevels, peak, rms } from "@/lib/audio/metrics";
+import { buildFinishCheck } from "@/lib/audio/masterCheck";
 import type { AudioBufferData } from "@/lib/audio/types";
 
 it("estimates an intersample peak above the sampled peak of a phase-shifted tone", () => {
@@ -40,6 +41,67 @@ function makeSignal(durationSec: number, sampleRate = 32000, mode: "clean" | "la
   }
   return { sampleRate, channels: [left, right] };
 }
+
+describe("channel-aware levels", () => {
+  const sampleRate = 8000;
+
+  it("counts affected frames once across channels, including the final partial window", () => {
+    const left = new Float32Array(2 * sampleRate + 1);
+    const right = new Float32Array(left.length);
+    left[0] = 1;
+    right[0] = -1;
+    right[sampleRate] = -0.999;
+    left[2 * sampleRate] = 1;
+    const result = analyzeAudio({ channels: [left, right], sampleRate }, 1);
+    expect(result.clippingCount).toBe(3);
+    expect(result.channelLevels?.map(c => c.clippingCount)).toEqual([2, 2]);
+    expect(result.channelLevels?.map(c => c.firstClippingSec)).toEqual([0, 0]);
+    expect(result.timelineMetrics.map(c => c.clippingCount)).toEqual([1, 1, 1]);
+    expect(result.timelineMetrics[1].peakDb).toBeCloseTo(ampToDb(0.999));
+    expect(result.scoreSeverity.clipping.raw).toBeCloseTo(3 / 50);
+    expect(result.warnings.join(" ")).toContain("クリッピング");
+    expect(buildFinishCheck(result).score.truePeakRisk).toBe("critical");
+  });
+
+  it("is polarity-independent for peak, RMS, loudness and playback matching", () => {
+    const signal = Float32Array.from({ length: 4200 }, (_, i) => 0.8 * sine(1000, i, sampleRate));
+    const inverted = signal.map(v => -v);
+    const channels = [signal, inverted];
+    const anti = analyzeAudio({ channels, sampleRate });
+    const mono = analyzeAudio({ channels: [signal], sampleRate });
+    expect(anti.peakDb).toBeCloseTo(ampToDb(0.8), 5);
+    expect(anti.rmsDb).toBeCloseTo(mono.rmsDb, 7);
+    expect(anti.crestFactor).toBeCloseTo(Math.SQRT2, 6);
+    expect(anti.estimatedLufs).toBeCloseTo(estimateLufs(signal), 7);
+    expect(anti.estimatedLufs).toBeCloseTo(estimatePlaybackLufs(channels), 7);
+    expect(anti.shortTermLoudness).toEqual([anti.estimatedLufs]);
+    expect(anti.channelLevels?.every(c => c.firstClippingSec === null)).toBe(true);
+    expect(anti.clippingCount).toBe(0);
+    expect(anti.warnings).toHaveLength(0);
+  });
+
+  it("keeps intersample peaks between chunks without flagging sampled clipping", () => {
+    const right = Float32Array.of(0, 0.95, 0.95, 0);
+    const { overall } = measureLevels({ channels: [new Float32Array(4), right], sampleRate }, 2);
+    expect(overall.estimatedTruePeakDb).toBeCloseTo(ampToDb(estimateTruePeak(right)), 7);
+    expect(overall.estimatedTruePeakDb).toBeGreaterThan(0);
+    expect(overall.clippingCount).toBe(0);
+    expect(overall.rmsDb).toBeCloseTo(ampToDb(rms(right) / Math.SQRT2), 7);
+  });
+
+  it("retains the mono scale for dual mono and finite floors for silence", () => {
+    const signal = Float32Array.of(1, -1, 0.998, 0);
+    const { overall } = measureLevels({ channels: [signal, signal], sampleRate }, 3);
+    expect(overall.clippingCount).toBe(2);
+    expect(overall.estimatedLufs).toBeCloseTo(estimateLufs(signal), 7);
+    expect(overall.peakDb).toBe(0);
+    const silence = analyzeAudio({ channels: [new Float32Array(2000)], sampleRate });
+    expect(silence.channelLevels).toEqual([{ peakDb: -240, estimatedTruePeakDb: -240, clippingCount: 0, firstClippingSec: null }]);
+    expect(silence.crestFactor).toBe(0);
+    expect(silence.estimatedLufs).toBeCloseTo(-240.691);
+    expect(() => measureLevels({ channels: [signal], sampleRate }, 0)).toThrow(RangeError);
+  });
+});
 
 describe("audio analysis", () => {
   it("calculates RMS and peak", () => {

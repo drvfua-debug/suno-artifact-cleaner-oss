@@ -165,6 +165,28 @@ test("renders a waveform and spectrogram PNG for WAV and MP3", () => {
   }
 });
 
+test("reports right-only clipping in the correct channel and time without altering the WAV", () => {
+  const source = join(folder, "right-only.wav");
+  execFileSync("ffmpeg", [
+    "-v", "error", "-f", "lavfi", "-i", "aevalsrc=0|if(between(n\\,9600\\,9647)\\,-1\\,0):s=48000:d=0.4",
+    "-c:a", "pcm_s24le", source
+  ]);
+  const saved = readFileSync(source);
+  const { analysis, finishCheck } = report("check", source);
+  assert.equal(analysis.peakDb, 0);
+  assert.equal(analysis.clippingCount, 48);
+  assert.equal(analysis.timelineMetrics[0].clippingCount, 48);
+  assert.deepEqual(analysis.channelLevels.map(c => c.clippingCount), [0, 48]);
+  assert.deepEqual(analysis.channelLevels.map(c => c.firstClippingSec), [null, 0.2]);
+  assert.equal(finishCheck.score.truePeakRisk, "critical");
+  assert.equal(finishCheck.publishReadiness, "needs_repair");
+  assert.ok(finishCheck.advice.some(item => item.id === "clipping"));
+  const compared = report("compare", wav, source);
+  assert.deepEqual(compared.after.channelLevels, analysis.channelLevels);
+  assert.ok(compared.comparison.advice.some(item => item.id === "after-true-peak"));
+  assert.deepEqual(readFileSync(source), saved);
+});
+
 test("rejects invalid arguments, corrupt input and existing output", () => {
   const output = join(folder, "existing.wav");
   writeFileSync(output, "keep");

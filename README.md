@@ -50,6 +50,10 @@ It selects a stable early Reference Section, then compares later 10-second chunk
 
 LUFS and True Peak are approximations in this MVP. The analysis code is separated so it can be replaced later with an ITU-R BS.1770-compliant loudness meter and more accurate true-peak oversampling.
 
+**Check a stereo file before exporting.** In a build from this source, open **Finish Check → チャンネル別ピーク**. Each channel shows its sample peak, estimated true peak and near-full-scale sample count. Select the first flagged time, then press Play to repeat up to one second on either side. Tap the highlighted loop range to return to normal playback. The header's **Report** download includes the [per-channel measurements](cli/README.md#channel-levels).
+
+Levels are measured before mixing the channels together: the loudest side determines peak risk, and RMS-based loudness uses mean channel power. A peak on one side or opposite-polarity signals can no longer cancel in these meters. Spectrum and dynamic-range estimates still use a mono mix. Preset defaults are unchanged, but corrected readings can affect automatic suggestions and playback loudness matching.
+
 WAV export applies a very short tail fade and final zeroing to reduce end-of-file click noise.
 
 ## Setup

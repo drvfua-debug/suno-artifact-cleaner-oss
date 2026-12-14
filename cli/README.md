@@ -61,6 +61,16 @@ suno-artifact-cleaner repair "./vocals.wav" -o "./vocals-repaired.wav" --stem-mo
 
 `visualize` writes a 1200-pixel-wide PNG. The upper panel shows the peak waveform over the duration of the file, with stereo channels stacked. The lower panel shows the spectrogram with time, logarithmic frequency in Hz, and a color scale in dBFS. The JSON `output` field gives the absolute image path an agent can open with its image viewer. Choose a new `.png` file in an existing directory.
 
+## Channel levels
+
+In a [source build](#build-from-source), run `suno-artifact-cleaner check input.wav` and inspect `analysis.channelLevels`. The array follows input order (mono or left, right). Each entry has:
+
+- `peakDb` (sample peak in dBFS) and `estimatedTruePeakDb` (estimated dBTP).
+- `clippingCount`: samples with absolute amplitude ≥ 0.999. These are candidates, not confirmed distortion events.
+- `firstClippingSec`: seconds from the start, or `null` for no candidates. A hit at the very start is `0`.
+
+The overall and timeline `clippingCount` count affected sample **frames**: simultaneous hits on both sides count once. Overall peaks use the maximum across channels; RMS and estimated LUFS use mean channel power. True peak may exceed 0 dBTP even with zero flagged samples. True peak and loudness are estimates, not standards-compliant certification.
+
 ## Use from an agent
 
 ```bash

@@ -1,4 +1,4 @@
-import { ampToDb, clamp, clippingCount, dynamicRangeApprox, estimateLufs, estimateTruePeak, mean, mergeToMono, peak, rms, stereoWidthApprox, transientDensityApprox } from "./metrics";
+import { clamp, dynamicRangeApprox, mean, measureLevels, mergeToMono, stereoWidthApprox, transientDensityApprox } from "./metrics";
 import type { AudioAnalysis, AudioBufferData, BandAnalysis, DegradationSummary, ReferenceProfile, ScoreSeverity, ScoreSeverityDetail, TemporalCurvePoint, TimelineMetric } from "./types";
 
 export const problemBands = [
@@ -319,22 +319,17 @@ export function analyzeAudio(data: AudioBufferData, chunkSeconds = 10, reference
   const highProfile = detectHighRolloff(representative, data.sampleRate);
   const bands = makeBandAnalysis(fullStats);
   const chunkSize = Math.max(1024, Math.floor(chunkSeconds * data.sampleRate));
+  const { overall, chunks } = measureLevels(data, chunkSize);
   const timelineMetrics: TimelineMetric[] = [];
   for (let start = 0; start < length; start += chunkSize) {
     const end = Math.min(length, start + chunkSize);
-    const chunk = mergeToMono(data, start, end);
+    const chunk = mono.subarray(start, end);
     const sample = chunk.length > 32768 ? chunk.subarray(0, 32768) : chunk;
     const stats = spectrumStats(sample, data.sampleRate);
-    const p = peak(chunk);
-    const r = rms(chunk);
     timelineMetrics.push({
       startSec: start / data.sampleRate,
       endSec: end / data.sampleRate,
-      peakDb: ampToDb(p),
-      rmsDb: ampToDb(r),
-      crestFactor: p / Math.max(1e-12, r),
-      estimatedLufs: estimateLufs(chunk),
-      clippingCount: clippingCount(chunk),
+      ...chunks[timelineMetrics.length],
       spectralCentroid: stats.centroid,
       spectralFlatness: stats.flatness,
       highFrequencyRatio: stats.highRatio,
@@ -360,16 +355,16 @@ export function analyzeAudio(data: AudioBufferData, chunkSeconds = 10, reference
   }
   const degradationSummary = summarize(timelineMetrics, referenceProfile);
   const temporalProcessingCurve = makeTemporalCurve(timelineMetrics);
-  const p = peak(mono);
-  const r = rms(mono);
+  const clippingScore = overall.clippingCount / 50;
+  const truePeakScore = (overall.estimatedTruePeakDb + 2) * 30;
   const scoreValues = {
     harshness: bands.find((b) => b.key === "presenceHarshness")?.score ?? 0,
     sibilance: bands.find((b) => b.key === "sibilance")?.score ?? 0,
     metallic: bands.find((b) => b.key === "metallic")?.score ?? 0,
     hiss: bands.find((b) => b.key === "hiss")?.score ?? 0,
     mud: bands.find((b) => b.key === "lowMud")?.score ?? 0,
-    clipping: clamp(clippingCount(mono) / 50, 0, 100),
-    truePeak: clamp((ampToDb(estimateTruePeak(mono)) + 2) * 30, 0, 100),
+    clipping: clamp(clippingScore, 0, 100),
+    truePeak: clamp(truePeakScore, 0, 100),
     degradation: Math.max(degradationSummary.lastThirdScore, degradationSummary.maxScore),
     highFrequencyLoss: highProfile.lossScore
   };
@@ -380,8 +375,8 @@ export function analyzeAudio(data: AudioBufferData, chunkSeconds = 10, reference
     metallic: bandScoreRaw(bandByKey("metallic")?.averageEnergy ?? 0, bandByKey("metallic")?.contrast ?? 1),
     hiss: bandScoreRaw(bandByKey("hiss")?.averageEnergy ?? 0, bandByKey("hiss")?.contrast ?? 1),
     mud: bandScoreRaw(bandByKey("lowMud")?.averageEnergy ?? 0, bandByKey("lowMud")?.contrast ?? 1),
-    clipping: clippingCount(mono) / 50,
-    truePeak: (ampToDb(estimateTruePeak(mono)) + 2) * 30,
+    clipping: clippingScore,
+    truePeak: truePeakScore,
     degradation: Math.max(degradationSummary.lastThirdScore, degradationSummary.maxRawScore ?? degradationSummary.maxScore),
     highFrequencyLoss: highProfile.lossScore
   };
@@ -399,18 +394,13 @@ export function analyzeAudio(data: AudioBufferData, chunkSeconds = 10, reference
   const warnings: string[] = [];
   if (duration >= 600) warnings.push("10分以上の音源です。ブラウザのメモリ使用量に注意してください。");
   if (data.channels.reduce((sum, ch) => sum + ch.byteLength, 0) > 300 * 1024 * 1024) warnings.push("巨大ファイルです。処理に時間がかかる可能性があります。");
-  if (clippingCount(mono) > 0) warnings.push("クリッピング候補が検出されました。");
+  if (overall.clippingCount > 0) warnings.push("クリッピング候補が検出されました。");
   return {
     duration,
     sampleRate: data.sampleRate,
     channels: data.channels.length,
-    peakDb: ampToDb(p),
-    rmsDb: ampToDb(r),
-    crestFactor: p / Math.max(1e-12, r),
+    ...overall,
     dcOffset: mean(mono),
-    clippingCount: clippingCount(mono),
-    estimatedTruePeakDb: ampToDb(estimateTruePeak(mono)),
-    estimatedLufs: estimateLufs(mono),
     shortTermLoudness: timelineMetrics.map((m) => m.estimatedLufs),
     spectralCentroid: fullStats.centroid,
     spectralFlatness: fullStats.flatness,

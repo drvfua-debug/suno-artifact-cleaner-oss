@@ -449,6 +449,8 @@ function buildReport(fileName: string | undefined, analysis: AudioAnalysis | und
     duration: analysis.duration,
     sampleRate: analysis.sampleRate,
     channels: analysis.channels,
+    clippingCount: analysis.clippingCount,
+    channelLevels: analysis.channelLevels,
     peak: analysis.peakDb,
     rms: analysis.rmsDb,
     estimatedTruePeak: analysis.estimatedTruePeakDb,
@@ -1261,9 +1263,48 @@ function CompareModePanel({
   );
 }
 
+function ChannelPeaks({ analysis, onSelect }: {
+  analysis: AudioAnalysis;
+  onSelect: (start: number, end: number) => void;
+}) {
+  const levels = analysis.channelLevels;
+  if (!levels?.length) return null;
+  return (
+    <section className="rounded border border-line bg-panel p-4" aria-label="チャンネル別ピーク">
+      <h2 className="font-semibold">チャンネル別ピーク</h2>
+      <div className="mt-2 divide-y divide-slate-700 text-sm tabular-nums">
+        {levels.map(({ peakDb, estimatedTruePeakDb, clippingCount, firstClippingSec: at }, index) => {
+          const name = levels.length === 1 ? "Mono" : levels.length === 2 ? ["L", "R"][index] : `Ch ${index + 1}`;
+          const time = at === null ? "" : `${formatTime(at)}.${String(Math.floor(at * 1000) % 1000).padStart(3, "0")}`;
+          return (
+            <div key={name} className="flex flex-wrap items-center gap-x-4 gap-y-2 py-3">
+              <span className="min-w-6 font-semibold text-sky-100">{name}</span>
+              <div className="mr-auto">
+                <div>{peakDb.toFixed(2)} dBFS <span className="text-muted">/ TP推定 {estimatedTruePeakDb.toFixed(2)} dBTP</span></div>
+                <div className={clippingCount ? "text-amber-200" : "text-muted"}>クリップ候補 {clippingCount.toLocaleString("ja-JP")} サンプル</div>
+              </div>
+              {at !== null && (
+                <button type="button" className="min-h-11 rounded border border-sky-300/40 px-3 py-2 font-semibold text-sky-100 hover:bg-sky-400/10"
+                  aria-label={`${name}の最初のクリップ候補 ${time} 前後をループ`}
+                  onClick={() => onSelect(Math.max(0, at - 1), Math.min(analysis.duration, at + 1))}>
+                  最初の {time} 前後をループ
+                </button>
+              )}
+            </div>
+          );
+        })}
+      </div>
+      {analysis.clippingCount > 0 && (
+        <p className="text-xs leading-relaxed text-muted">0 dBFS付近のサンプル数です。連続した候補を含み、歪みの回数ではありません。区間を選んで下のプレイヤーで再生してください。</p>
+      )}
+    </section>
+  );
+}
+
 function FinishCheckPanel({
   audio,
   analysis,
+  loop,
   finishCheck,
   busy,
   onFile,
@@ -1272,6 +1313,7 @@ function FinishCheckPanel({
 }: {
   audio?: AudioBufferData;
   analysis?: AudioAnalysis;
+  loop?: { start: number; end: number };
   finishCheck?: FinishCheckResult;
   busy: boolean;
   onFile: (file: File) => void;
@@ -1317,6 +1359,7 @@ function FinishCheckPanel({
             <ScoreMiniCard label="LUFS推定" value={`${analysis?.estimatedLufs.toFixed(1)}`} detail="approximation" />
             <ScoreMiniCard label="Crest Factor" value={`${analysis?.crestFactor.toFixed(1)}`} />
           </div>
+          {analysis && <ChannelPeaks analysis={analysis} onSelect={onTimelineSelect} />}
           <div className="rounded border border-line bg-panel p-4">
             <div className="mb-3 flex items-center justify-between gap-2">
               <h2 className="font-semibold">修正アドバイス</h2>
@@ -1326,7 +1369,7 @@ function FinishCheckPanel({
           </div>
           <DegradationTimeline metrics={analysis?.timelineMetrics ?? []} onSelect={onTimelineSelect} title="Finish Check タイムライン" />
           <div className="grid gap-4 lg:grid-cols-2">
-            <WaveformView original={audio} processed={undefined} loop={undefined} />
+            <WaveformView original={audio} processed={undefined} loop={loop} />
             <SpectrumView original={audio} processed={undefined} />
           </div>
         </>
@@ -1720,38 +1763,40 @@ export default function Home() {
 
   return (
     <main id="top" className="min-h-screen pb-48 sm:pb-52">
-      <header className="sticky top-0 z-10 border-b border-line bg-slate-950/90 px-4 py-3 backdrop-blur">
-        <a href="/lando_hp/artifactcleaner_eg/" className="absolute right-20 top-3 inline-flex items-center rounded border border-sky-300/40 bg-sky-400/10 px-2 py-1.5 text-[11px] font-semibold text-sky-100 sm:right-24 sm:px-3 sm:py-2 sm:text-xs">
-          English
-        </a>
-        <a href="https://ko-fi.com/au987716" target="_blank" rel="noreferrer" className="absolute right-3 top-3 inline-flex items-center gap-1 rounded border border-rose-300/40 bg-rose-400/15 px-2 py-1.5 text-[11px] font-semibold text-rose-100 sm:right-4 sm:gap-2 sm:px-3 sm:py-2 sm:text-xs">
-          <Coffee className="h-4 w-4" /> Ko-fi
-        </a>
-        <div className="mx-auto max-w-[1600px] pr-32 sm:pr-44">
-          <div className="flex items-center gap-2 text-base font-semibold sm:text-lg"><Activity className="h-5 w-5 shrink-0 text-sky-300" /> <span className="truncate">Suno Artifact Cleaner</span></div>
-          <div className="mt-1 line-clamp-2 break-all text-[11px] leading-snug text-muted sm:text-xs">{fileInfo}</div>
-          <div className="mt-2 flex flex-col gap-2 sm:mt-3 sm:flex-row sm:flex-wrap sm:items-center">
-            <a href="#usage-guide" className="inline-flex items-center justify-center rounded border border-sky-300/40 bg-sky-400/10 px-3 py-2 text-xs font-semibold text-sky-100">
-              使い方
-            </a>
-            <div className="hidden items-center gap-2 rounded border border-emerald-300/30 bg-emerald-300/10 px-3 py-2 text-xs text-emerald-100 md:flex">
-              <ShieldCheck className="h-4 w-4" /> ブラウザ内処理 / 外部送信なし / 解析値は推定
+      <header className="sticky top-0 z-10 bg-slate-950/95 backdrop-blur">
+        <div className="border-b border-line px-4 py-3">
+          <a href="/lando_hp/artifactcleaner_eg/" className="absolute right-20 top-3 inline-flex items-center rounded border border-sky-300/40 bg-sky-400/10 px-2 py-1.5 text-[11px] font-semibold text-sky-100 sm:right-24 sm:px-3 sm:py-2 sm:text-xs">
+            English
+          </a>
+          <a href="https://ko-fi.com/au987716" target="_blank" rel="noreferrer" className="absolute right-3 top-3 inline-flex items-center gap-1 rounded border border-rose-300/40 bg-rose-400/15 px-2 py-1.5 text-[11px] font-semibold text-rose-100 sm:right-4 sm:gap-2 sm:px-3 sm:py-2 sm:text-xs">
+            <Coffee className="h-4 w-4" /> Ko-fi
+          </a>
+          <div className="mx-auto max-w-[1600px] pr-32 sm:pr-44">
+            <div className="flex items-center gap-2 text-base font-semibold sm:text-lg"><Activity className="h-5 w-5 shrink-0 text-sky-300" /> <span className="truncate">Suno Artifact Cleaner</span></div>
+            <div className="mt-1 line-clamp-2 break-all text-[11px] leading-snug text-muted sm:text-xs">{fileInfo}</div>
+            <div className="mt-2 flex flex-col gap-2 sm:mt-3 sm:flex-row sm:flex-wrap sm:items-center">
+              <a href="#usage-guide" className="inline-flex items-center justify-center rounded border border-sky-300/40 bg-sky-400/10 px-3 py-2 text-xs font-semibold text-sky-100">
+                使い方
+              </a>
+              <div className="hidden items-center gap-2 rounded border border-emerald-300/30 bg-emerald-300/10 px-3 py-2 text-xs text-emerald-100 md:flex">
+                <ShieldCheck className="h-4 w-4" /> ブラウザ内処理 / 外部送信なし / 解析値は推定
+              </div>
+              <ExportPanel fileName={fileMeta?.name} processed={processed} analysis={analysis} processedAnalysis={processedAnalysis} params={params} result={result} preset={preset} outputFileName={outputFileName} onWavSaved={() => setWavSaveCount((count) => count + 1)} />
             </div>
-            <ExportPanel fileName={fileMeta?.name} processed={processed} analysis={analysis} processedAnalysis={processedAnalysis} params={params} result={result} preset={preset} outputFileName={outputFileName} onWavSaved={() => setWavSaveCount((count) => count + 1)} />
           </div>
         </div>
-      </header>
 
-      <nav className="sticky top-[124px] z-10 border-b border-line bg-slate-950/95 px-3 py-1.5 backdrop-blur sm:top-[116px] sm:py-2">
-        <div className="mx-auto grid max-w-[1600px] grid-cols-4 gap-1 rounded border border-line bg-panel2 p-1 text-xs sm:flex sm:w-fit">
-          {tabs.map((tab) => (
-            <button key={tab.id} onClick={() => setMode(tab.id)} className={`rounded px-2 py-2 font-semibold ${mode === tab.id ? "bg-sky-300 text-slate-950" : "text-muted"}`}>
-              <span className="block leading-tight">{tab.label}</span>
-              {tab.subLabel && <span className="block text-[10px] leading-tight opacity-80">{tab.subLabel}</span>}
-            </button>
-          ))}
-        </div>
-      </nav>
+        <nav className="border-b border-line px-3 py-1.5 sm:py-2">
+          <div className="mx-auto grid max-w-[1600px] grid-cols-4 gap-1 rounded border border-line bg-panel2 p-1 text-xs sm:flex sm:w-fit">
+            {tabs.map((tab) => (
+              <button key={tab.id} onClick={() => setMode(tab.id)} className={`rounded px-2 py-2 font-semibold ${mode === tab.id ? "bg-sky-300 text-slate-950" : "text-muted"}`}>
+                <span className="block leading-tight">{tab.label}</span>
+                {tab.subLabel && <span className="block text-[10px] leading-tight opacity-80">{tab.subLabel}</span>}
+              </button>
+            ))}
+          </div>
+        </nav>
+      </header>
 
       <div className="mx-auto max-w-[1600px] space-y-4 p-4">
         {mode === "repair" && (
@@ -2045,6 +2090,7 @@ export default function Home() {
           <FinishCheckPanel
             audio={audio}
             analysis={analysis}
+            loop={loop}
             finishCheck={finishCheck}
             busy={busy}
             onFile={(file) => loadFile(file, "finish")}

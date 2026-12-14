@@ -1,6 +1,7 @@
-import type { AudioBufferData } from "./types";
+import type { AudioBufferData, ChannelLevel } from "./types";
 
 const EPS = 1e-12;
+const CLIP_THRESHOLD = 0.999;
 
 export function clamp(value: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, value));
@@ -46,7 +47,7 @@ export function mergeToMono(data: AudioBufferData, start = 0, end = data.channel
   return out;
 }
 
-export function clippingCount(samples: Float32Array, threshold = 0.999): number {
+export function clippingCount(samples: Float32Array, threshold = CLIP_THRESHOLD): number {
   let count = 0;
   for (let i = 0; i < samples.length; i++) {
     if (Math.abs(samples[i]) >= threshold) count++;
@@ -78,9 +79,77 @@ export function estimateTruePeak(samples: Float32Array): number {
   return p;
 }
 
+// RMS approximation, not gated BS.1770. Average channel power, not signed amplitudes.
+function loudnessFromRms(value: number): number {
+  return ampToDb(value) - 0.691;
+}
+
 export function estimateLufs(samples: Float32Array): number {
-  // approximation: RMS-based LUFS estimate; structure allows ITU-R BS.1770 replacement.
-  return ampToDb(rms(samples)) - 0.691;
+  return loudnessFromRms(rms(samples));
+}
+
+export function estimatePlaybackLufs(channels: Float32Array[]): number {
+  if (!channels[0]?.length) return -Infinity;
+  const meanPower = channels.reduce((sum, channel) => sum + rms(channel) ** 2, 0) / channels.length;
+  return loudnessFromRms(Math.sqrt(meanPower));
+}
+
+function levels(peakValue: number, power: number, sampleCount: number, clippedFrames: number) {
+  const rmsValue = Math.sqrt(power / Math.max(1, sampleCount));
+  return {
+    peakDb: ampToDb(peakValue),
+    rmsDb: ampToDb(rmsValue),
+    crestFactor: peakValue / Math.max(EPS, rmsValue),
+    estimatedLufs: loudnessFromRms(rmsValue),
+    clippingCount: clippedFrames
+  };
+}
+
+// Never meter a mono fold-down: one loud side can be attenuated or completely cancelled.
+export function measureLevels({ channels, sampleRate }: AudioBufferData, chunkFrames: number) {
+  if (!Number.isSafeInteger(chunkFrames) || chunkFrames < 1) throw new RangeError("Expected a positive chunk length.");
+  const length = channels[0]?.length ?? 0;
+  const chunks = [];
+  const peaks = channels.map(() => 0);
+  // Interpolate the whole channel once so a chunk boundary cannot hide an intersample peak.
+  const channelLevels: ChannelLevel[] = channels.map((samples) => ({
+    peakDb: ampToDb(0), estimatedTruePeakDb: ampToDb(estimateTruePeak(samples)),
+    clippingCount: 0, firstClippingSec: null
+  }));
+  let totalPower = 0;
+  let totalClips = 0;
+  for (let start = 0; start < length; start += chunkFrames) {
+    const end = Math.min(length, start + chunkFrames);
+    let chunkPeak = 0;
+    let power = 0;
+    let clips = 0;
+    for (let i = start; i < end; i++) {
+      let framePeak = 0;
+      for (let c = 0; c < channels.length; c++) {
+        const value = Math.abs(channels[c][i] ?? 0);
+        power += value * value;
+        framePeak = Math.max(framePeak, value);
+        peaks[c] = Math.max(peaks[c], value);
+        if (value >= CLIP_THRESHOLD) {
+          channelLevels[c].clippingCount++;
+          channelLevels[c].firstClippingSec ??= i / sampleRate;
+        }
+      }
+      // A simultaneous L/R hit is one affected frame, not two.
+      if (framePeak >= CLIP_THRESHOLD) clips++;
+      chunkPeak = Math.max(chunkPeak, framePeak);
+    }
+    totalPower += power;
+    totalClips += clips;
+    chunks.push(levels(chunkPeak, power, (end - start) * channels.length, clips));
+  }
+  channelLevels.forEach((channel, i) => { channel.peakDb = ampToDb(peaks[i]); });
+  const overall = {
+    ...levels(Math.max(0, ...peaks), totalPower, length * channels.length, totalClips),
+    estimatedTruePeakDb: Math.max(ampToDb(0), ...channelLevels.map((channel) => channel.estimatedTruePeakDb)),
+    channelLevels
+  };
+  return { overall, chunks };
 }
 
 export function dynamicRangeApprox(samples: Float32Array, frameSize = 2048): number {

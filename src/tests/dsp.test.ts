@@ -4,7 +4,7 @@ import {
   applyHighPass, lookaheadSoftLimiterStereo, makeDifference, processAudio, removeDcOffset, simpleLimiter, simpleLimiterStereo
 } from "@/lib/audio/dsp";
 import { applyPreset, defaultParams } from "@/lib/audio/presets";
-import { dbToAmp, mean, peak, rms } from "@/lib/audio/metrics";
+import { clippingCount, dbToAmp, mean, peak, rms } from "@/lib/audio/metrics";
 import type { AudioBufferData } from "@/lib/audio/types";
 
 function tone(freq: number, duration = 1, sampleRate = 44100, gain = 0.5): Float32Array {
@@ -26,6 +26,48 @@ const zeroScoreSeverity = {
 };
 
 describe("dsp", () => {
+  it.each(["silence", "near peak", "high-frequency noise"])("keeps default repair safe: %s", (signal) => {
+    const sampleRate = 48000;
+    // Differentiate seeded noise to emphasize the upper band.
+    let state = 7;
+    let previous = 0;
+    const left = Float32Array.from({ length: sampleRate }, (_, i) => {
+      if (signal === "silence") return 0;
+      if (signal === "near peak") return 0.998 * Math.sin(2 * Math.PI * 1000 * i / sampleRate);
+      state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
+      const next = state / 2 ** 32;
+      const value = (next - previous) * 0.2;
+      previous = next;
+      return value;
+    });
+    const channels = [left, left.map((x) => x * 0.5)];
+    const input = { sampleRate, channels };
+    const before = analyzeAudio(input);
+    const output = processAudio(input, defaultParams, before).audio;
+    expect(output.sampleRate).toBe(sampleRate);
+    expect(output.channels).toHaveLength(2);
+    for (const channel of output.channels) {
+      expect(channel).toHaveLength(sampleRate);
+      expect(channel.every(Number.isFinite)).toBe(true);
+      expect(clippingCount(channel)).toBe(0);
+      expect(peak(channel)).toBeLessThanOrEqual(dbToAmp(defaultParams.truePeakCeilingDb) + 1e-7);
+    }
+
+    const after = analyzeAudio(output);
+    expect(after.duration).toBe(before.duration);
+    expect([after.estimatedLufs, after.peakDb, after.estimatedTruePeakDb].every(Number.isFinite)).toBe(true);
+    if (signal === "silence") {
+      expect(output.channels.map(peak)).toEqual([0, 0]);
+      expect(after.estimatedLufs).toBe(before.estimatedLufs);
+    } else {
+      // The default chain reserves headroom; it does not normalize to target LUFS.
+      expect(peak(output.channels[0])).toBeGreaterThan(peak(output.channels[1]));
+      expect(peak(output.channels[1])).toBeGreaterThan(0);
+      expect(after.estimatedLufs).toBeLessThan(before.estimatedLufs);
+      expect(after.peakDb).toBeLessThan(before.peakDb);
+    }
+  });
+
   it("removes DC offset", () => {
     const input = new Float32Array([0.3, 0.4, 0.5, 0.6]);
     const out = removeDcOffset(input);
